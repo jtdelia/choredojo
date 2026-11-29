@@ -1,6 +1,6 @@
 import { redirect } from '@sveltejs/kit';
 import { defaultDestinationForSession } from '$lib/server/auth';
-import { getFamilyService } from '$lib/server/family-service';
+import { FamilyServiceError, getFamilyService } from '$lib/server/family-service';
 import type { LayoutServerLoad } from './$types';
 
 export const load: LayoutServerLoad = async ({ locals }) => {
@@ -20,5 +20,23 @@ export const load: LayoutServerLoad = async ({ locals }) => {
     redirect(303, defaultDestinationForSession(session, false));
   }
 
-  return {};
+  try {
+    const pending = await familyService.getPendingApprovalsCount(session);
+    return {
+      pendingApprovalsCount: pending.total
+    };
+  } catch (err) {
+    if (err instanceof FamilyServiceError) {
+      if (err.code === 'unauthenticated' || err.code === 'auth_failed') {
+        redirect(303, '/login');
+      }
+      if (err.code === 'setup_required') {
+        redirect(303, '/setup');
+      }
+      if (err.code === 'forbidden') {
+        redirect(303, defaultDestinationForSession(session, false));
+      }
+    }
+    throw err;
+  }
 };

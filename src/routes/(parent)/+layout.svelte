@@ -20,6 +20,16 @@
     { href: '/family', label: 'Family' }
   ] as const;
 
+  const pendingApprovalsCount = $derived(Math.max(0, data.pendingApprovalsCount ?? 0));
+  const pendingBadgeText = $derived(
+    pendingApprovalsCount > 99 ? '99+' : String(pendingApprovalsCount)
+  );
+  const pendingBadgeSrText = $derived(
+    pendingApprovalsCount === 1
+      ? '1 pending approval'
+      : `${pendingApprovalsCount} pending approvals`
+  );
+
   function isActiveNav(href: string): boolean {
     const pathname = page.url.pathname;
     return pathname === href || pathname.startsWith(`${href}/`);
@@ -67,16 +77,26 @@
       <nav aria-label="Parent navigation" class="hidden items-center gap-1 sm:flex">
         {#each navItems as item (item.href)}
           {@const active = isActiveNav(item.href)}
+          {@const showBadge = item.href === '/manage/approve' && pendingApprovalsCount > 0}
           <a
             href={resolve(item.href as Pathname)}
             aria-current={active ? 'page' : undefined}
-            class={`inline-flex min-h-[44px] items-center rounded-xl px-3.5 py-2 text-sm font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent ${
+            class={`inline-flex min-h-[44px] items-center gap-1.5 rounded-xl px-3.5 py-2 text-sm font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent ${
               active
                 ? 'bg-accent-soft text-accent-strong'
                 : 'text-ink-secondary hover:bg-surface-subtle hover:text-ink'
             }`}
           >
-            {item.label}
+            <span>{item.label}</span>
+            {#if showBadge}
+              <span
+                data-testid="approvals-nav-badge"
+                class="inline-flex min-w-[20px] items-center justify-center rounded-full bg-accent px-1.5 py-0.5 text-xs leading-none font-bold text-on-accent tabular-nums"
+              >
+                <span aria-hidden="true">{pendingBadgeText}</span>
+                <span class="sr-only"> ({pendingBadgeSrText})</span>
+              </span>
+            {/if}
           </a>
         {/each}
       </nav>
@@ -137,14 +157,24 @@
     <div class="mx-auto grid max-w-[480px] grid-cols-3 gap-1 px-2 py-1.5">
       {#each navItems as item (item.href)}
         {@const active = isActiveNav(item.href)}
+        {@const showBadge = item.href === '/manage/approve' && pendingApprovalsCount > 0}
         <a
           href={resolve(item.href as Pathname)}
           aria-current={active ? 'page' : undefined}
-          class={`inline-flex min-h-[48px] items-center justify-center rounded-xl px-2 py-2 text-sm font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent ${
+          class={`inline-flex min-h-[48px] items-center justify-center gap-1.5 rounded-xl px-2 py-2 text-sm font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent ${
             active ? 'bg-accent-soft text-accent-strong' : 'text-ink-secondary hover:text-ink'
           }`}
         >
-          {item.label}
+          <span>{item.label}</span>
+          {#if showBadge}
+            <span
+              data-testid="approvals-mobile-nav-badge"
+              class="inline-flex min-w-[20px] items-center justify-center rounded-full bg-accent px-1.5 py-0.5 text-xs leading-none font-bold text-on-accent tabular-nums"
+            >
+              <span aria-hidden="true">{pendingBadgeText}</span>
+              <span class="sr-only"> ({pendingBadgeSrText})</span>
+            </span>
+          {/if}
         </a>
       {/each}
     </div>

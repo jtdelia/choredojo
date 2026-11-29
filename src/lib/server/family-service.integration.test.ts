@@ -1929,6 +1929,49 @@ describe('Family service', () => {
       expect(currentSession?.activeMemberId).toBeNull();
     });
 
+    it('rejects a matching PIN atomically if the session expires before transaction commit', async () => {
+      const { service, clock, store, parentSession, riley } = await setupSampleFamily();
+      const { code } = await service.createDeviceLinkCode(parentSession);
+      const kidDevice = await service.redeemDeviceLinkCode(code);
+
+      // Accumulate 1 failure so we can verify failures aren't cleared when expired session fails
+      await expect(
+        service.switchProfile(kidDevice.session, riley.id, '0000')
+      ).rejects.toMatchObject({ code: 'invalid_pin' });
+
+      const racingStore = {
+        ...store,
+        async getMember(memberId: string) {
+          const snapshot = await store.getMember(memberId);
+          if (memberId === riley.id) {
+            // Expire the session after requireLiveSession() passed, before transaction commit
+            const sessions = await store.listSessions();
+            const kidSess = sessions.find((s) => s.id === kidDevice.session.sessionId)!;
+            await store.updateSession(kidSess.tokenHash, {
+              expiresAt: new Date(clock.now().getTime() - 1000).toISOString()
+            });
+          }
+          return snapshot;
+        }
+      };
+
+      const racingService = createFamilyService({
+        store: racingStore,
+        clock,
+        allowlistedParentEmails: ['mom@family.org'],
+        pinHashParams: FAST_TEST_PIN_PARAMS
+      });
+
+      await expect(
+        racingService.switchProfile(kidDevice.session, riley.id, '4321')
+      ).rejects.toMatchObject({ code: 'unauthenticated' });
+
+      // Expired session was deleted rather than renewed, and PIN fails were not cleared
+      expect(await service.resolveSession(kidDevice.token, { touch: false })).toBeNull();
+      const persisted = await store.getMember(riley.id);
+      expect(persisted?.pinFails).toBe(1);
+    });
+
     it('keeps newly issued kid session when post-redemption rate-limit cleanup fails transiently', async () => {
       const { service, clock, store, parentSession, riley } = await setupSampleFamily();
       const { code } = await service.createDeviceLinkCode(parentSession, {

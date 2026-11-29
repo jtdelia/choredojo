@@ -15,6 +15,7 @@ import {
   cloneDefaultBeltLadder,
   DEFAULT_ACCENT_COLOR,
   getPinLockoutStatus,
+  isSessionExpired,
   isValidBeltId,
   normalizeEmail,
   parseLocalDay,
@@ -1096,6 +1097,10 @@ export function createFamilyStore(db?: Firestore): FamilyStore {
         }
 
         const existingSession = parseSessionRecord(input.sessionTokenHash, sessionSnap.data()!);
+        if (isSessionExpired(existingSession.expiresAt, now)) {
+          tx.delete(sessionRef);
+          return { ok: false, reason: 'session_missing', member: existing };
+        }
         const updatedSession: SessionRecord = { ...existingSession };
         if (input.sessionPatch.memberId !== undefined) {
           updatedSession.memberId = input.sessionPatch.memberId;

@@ -6,7 +6,7 @@
   import type { Pathname } from '$app/types';
   import { onDestroy } from 'svelte';
   import {
-    commitApprovalAction,
+    commitWithDeferredNotice,
     recordDeferredCommitNotice
   } from '$lib/components/approvals/approvals-helpers';
   import ChoreEditorSheet, {
@@ -123,21 +123,20 @@
         }
       },
       commit: async (ctx) => {
-        const result = await commitApprovalAction(
-          {
+        const result = await commitWithDeferredNotice({
+          payload: {
             action: 'convertWantRequestToChore',
             requestId: payload.requestId,
             chore: payload.chore
           },
-          { keepalive: ctx.keepalive }
-        );
+          actionLabel: label,
+          retryHref: '/manage/approve',
+          reason: ctx.reason,
+          keepalive: ctx.keepalive,
+          isDestroyed: () => destroyed
+        });
         if (!result.ok) {
           if (destroyed) {
-            recordDeferredCommitNotice({
-              actionLabel: label,
-              error: result.error,
-              retryHref: '/manage/approve'
-            });
             return;
           }
           if (result.status === 404 || result.status === 409) {

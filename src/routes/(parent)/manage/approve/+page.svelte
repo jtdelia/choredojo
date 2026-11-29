@@ -8,7 +8,7 @@
   import RequestApprovalCard from '$lib/components/approvals/RequestApprovalCard.svelte';
   import SendBackReasonSheet from '$lib/components/approvals/SendBackReasonSheet.svelte';
   import {
-    commitApprovalAction,
+    commitWithDeferredNotice,
     recordDeferredCommitNotice,
     type ApprovalApiPayload,
     type ApprovalCompletionTarget
@@ -100,16 +100,16 @@
       label: options.label,
       onUndo: restore,
       commit: async (ctx) => {
-        const result = await commitApprovalAction(options.payload, {
-          keepalive: ctx.keepalive
+        const result = await commitWithDeferredNotice({
+          payload: options.payload,
+          actionLabel: options.label,
+          retryHref: '/manage/approve',
+          reason: ctx.reason,
+          keepalive: ctx.keepalive,
+          isDestroyed: () => destroyed
         });
         if (!result.ok) {
           if (destroyed) {
-            recordDeferredCommitNotice({
-              actionLabel: options.label,
-              error: result.error,
-              retryHref: '/manage/approve'
-            });
             return;
           }
           if (result.status === 404 || result.status === 409) {

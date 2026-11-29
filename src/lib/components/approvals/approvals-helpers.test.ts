@@ -3,6 +3,7 @@ import {
   DEFERRED_COMMIT_NOTICE_EVENT,
   clearDeferredCommitNotices,
   commitApprovalAction,
+  commitWithDeferredNotice,
   dismissDeferredCommitNotice,
   formatApprovalDateLabel,
   formatCentsForInput,
@@ -408,6 +409,76 @@ describe('approvals-helpers', () => {
     it('gracefully handles corrupt sessionStorage JSON', () => {
       const storage = createMemoryStorage();
       storage.setItem('choredojo:deferred-commit-notices', '{broken json');
+      expect(readDeferredCommitNotices({ storage })).toEqual([]);
+    });
+
+    it('persists a provisional notice before flush settles and removes it on success', async () => {
+      const storage = createMemoryStorage();
+      let noticesDuringFlight = 0;
+
+      const result = await commitWithDeferredNotice({
+        payload: { action: 'approveCompletion', completionId: 'c1' },
+        actionLabel: 'Approved Make bed ($0.50)',
+        reason: 'flush',
+        keepalive: true,
+        isDestroyed: () => false,
+        noticeOptions: { storage, eventTarget: null, now: () => 1_700_000_010_000 },
+        commitFn: async () => {
+          noticesDuringFlight = readDeferredCommitNotices({ storage }).length;
+          return { ok: true, status: 200, data: {} };
+        }
+      });
+
+      expect(result.ok).toBe(true);
+      expect(noticesDuringFlight).toBe(1);
+      expect(readDeferredCommitNotices({ storage })).toEqual([]);
+    });
+
+    it('persists the error notice on flush failure even when the component is not destroyed', async () => {
+      const storage = createMemoryStorage();
+
+      const result = await commitWithDeferredNotice({
+        payload: { action: 'approveCompletion', completionId: 'c1' },
+        actionLabel: 'Approved Make bed ($0.50)',
+        reason: 'flush',
+        keepalive: true,
+        isDestroyed: () => false,
+        noticeOptions: { storage, eventTarget: null, now: () => 1_700_000_020_000 },
+        commitFn: async () => ({
+          ok: false,
+          status: 503,
+          error: 'Service temporarily unavailable.'
+        })
+      });
+
+      expect(result.ok).toBe(false);
+      expect(readDeferredCommitNotices({ storage })).toMatchObject([
+        {
+          actionLabel: 'Approved Make bed ($0.50)',
+          error: 'Service temporarily unavailable.',
+          retryHref: '/manage/approve'
+        }
+      ]);
+    });
+
+    it('does not persist a sessionStorage notice for timeout failures while component is mounted', async () => {
+      const storage = createMemoryStorage();
+
+      const result = await commitWithDeferredNotice({
+        payload: { action: 'approveCompletion', completionId: 'c1' },
+        actionLabel: 'Approved Make bed ($0.50)',
+        reason: 'timeout',
+        keepalive: false,
+        isDestroyed: () => false,
+        noticeOptions: { storage, eventTarget: null },
+        commitFn: async () => ({
+          ok: false,
+          status: 409,
+          error: 'Completion changed.'
+        })
+      });
+
+      expect(result.ok).toBe(false);
       expect(readDeferredCommitNotices({ storage })).toEqual([]);
     });
   });

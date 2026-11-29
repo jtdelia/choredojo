@@ -5,7 +5,7 @@
   import type { Pathname } from '$app/types';
   import { startBoardIdleTimer } from '$lib/board-idle.svelte';
   import { startLiveUpdates, type LiveUpdatesController } from '$lib/live-updates.svelte';
-  import { lockBoardRequest } from '$lib/profile-actions';
+  import { lockBoardRequest, touchBoardActivityRequest } from '$lib/profile-actions';
   import type { LayoutData } from './$types';
   import type { Snippet } from 'svelte';
 
@@ -48,7 +48,17 @@
       return;
     }
 
+    const isBoardParentUnlocked = data.session?.kind === 'board' && data.session.canAccessParent;
+
     return startBoardIdleTimer({
+      onActivity: isBoardParentUnlocked
+        ? async () => {
+            const result = await touchBoardActivityRequest();
+            if (result.ok && result.parentUnlocked === false) {
+              await invalidateAll();
+            }
+          }
+        : undefined,
       onIdle: async () => {
         const result = await lockBoardRequest();
         if (result.ok) {

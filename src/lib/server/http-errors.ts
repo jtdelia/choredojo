@@ -7,6 +7,19 @@ function assertNever(value: never): never {
   throw new Error(`Unexpected variant: ${String(value)}`);
 }
 
+export function safeErrorCode(error: unknown): string {
+  if (typeof error === 'object' && error !== null && 'code' in error) {
+    const code = (error as { code: unknown }).code;
+    if (typeof code === 'string' || typeof code === 'number') {
+      return String(code);
+    }
+  }
+  if (error instanceof Error && error.name) {
+    return error.name;
+  }
+  return 'unknown';
+}
+
 export function parentAuthErrorToHttpStatus(code: ParentAuthErrorCode | undefined): 401 | 403 {
   if (!code) {
     return 401;

@@ -1,7 +1,7 @@
 import { json } from '@sveltejs/kit';
 import { getSessionCookieOptions, isSecureRequest, SESSION_COOKIE_NAME } from '$lib/server/auth';
 import { FamilyServiceError, getFamilyService } from '$lib/server/family-service';
-import { familyServiceErrorToHttpStatus } from '$lib/server/http-errors';
+import { familyServiceErrorToHttpStatus, safeErrorCode } from '$lib/server/http-errors';
 import type { RequestHandler } from './$types';
 
 const NO_STORE_HEADERS = {
@@ -64,7 +64,7 @@ export const POST: RequestHandler = async ({ request, url, locals, cookies }) =>
       );
     }
 
-    console.error('Sign-in failed:', error instanceof Error ? error.message : 'Unknown error');
+    console.error('Sign-in failed', { code: safeErrorCode(error) });
     return json(
       { error: 'Unable to complete sign-in right now.' },
       { status: 500, headers: NO_STORE_HEADERS }

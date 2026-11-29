@@ -4,6 +4,7 @@ export {
   FAMILY_DOC_PATH,
   StoreError,
   type ChoreRecord,
+  type ConfirmMemberPinSuccessResult,
   type ConsumeRateLimitInput,
   type CreateChoreInput,
   type CreateDeviceLinkInput,

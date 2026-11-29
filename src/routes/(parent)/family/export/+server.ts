@@ -1,22 +1,9 @@
 import { json } from '@sveltejs/kit';
 import { FamilyServiceError, getFamilyService } from '$lib/server/family-service';
-import { familyServiceErrorToHttpStatus } from '$lib/server/http-errors';
+import { familyServiceErrorToHttpStatus, safeErrorCode } from '$lib/server/http-errors';
 import type { RequestHandler } from './$types';
 
 const EXPORT_FILENAME = 'choredojo-family-export.json';
-
-function safeErrorCode(error: unknown): string {
-  if (typeof error === 'object' && error !== null && 'code' in error) {
-    const code = (error as { code: unknown }).code;
-    if (typeof code === 'string' || typeof code === 'number') {
-      return String(code);
-    }
-  }
-  if (error instanceof Error && error.name) {
-    return error.name;
-  }
-  return 'unknown';
-}
 
 export const GET: RequestHandler = async ({ locals }) => {
   const familyService = locals.familyService ?? getFamilyService();

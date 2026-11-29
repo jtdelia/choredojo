@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { familyServiceErrorToHttpStatus, parentAuthErrorToHttpStatus } from './http-errors';
+import {
+  familyServiceErrorToHttpStatus,
+  parentAuthErrorToHttpStatus,
+  safeErrorCode
+} from './http-errors';
 
 describe('http-errors mapping', () => {
   it('maps every FamilyServiceErrorCode to the expected HTTP status', () => {
@@ -27,5 +31,12 @@ describe('http-errors mapping', () => {
     expect(parentAuthErrorToHttpStatus('email_unverified')).toBe(403);
     expect(parentAuthErrorToHttpStatus('email_not_allowed')).toBe(403);
     expect(parentAuthErrorToHttpStatus('invalid_provider')).toBe(403);
+  });
+
+  it('extracts safe error codes without leaking raw error messages', () => {
+    const errWithSecretMsg = new TypeError('sensitive token=abc123 failed');
+    expect(safeErrorCode(errWithSecretMsg)).toBe('TypeError');
+    expect(safeErrorCode({ code: 'ECONNRESET', message: 'secret detail' })).toBe('ECONNRESET');
+    expect(safeErrorCode('raw secret string')).toBe('unknown');
   });
 });

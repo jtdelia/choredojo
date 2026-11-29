@@ -2,7 +2,7 @@ import { fail, redirect } from '@sveltejs/kit';
 import { formatLockoutMinutes } from '$lib/pin-lockout';
 import { getSessionCookieOptions, isSecureRequest, SESSION_COOKIE_NAME } from '$lib/server/auth';
 import { FamilyServiceError, getFamilyService } from '$lib/server/family-service';
-import { familyServiceErrorToHttpStatus } from '$lib/server/http-errors';
+import { familyServiceErrorToHttpStatus, safeErrorCode } from '$lib/server/http-errors';
 import type { Actions, PageServerLoad } from './$types';
 import { resolveRateLimitKey } from './client-ip';
 
@@ -61,10 +61,7 @@ export const actions: Actions = {
       if (error instanceof FamilyServiceError) {
         return mapJoinError(error, codeInput);
       }
-      console.error(
-        'Device link redemption failed:',
-        error instanceof Error ? error.message : 'Unknown error'
-      );
+      console.error('Device link redemption failed', { code: safeErrorCode(error) });
       return fail(500, {
         error: 'Unable to link this device right now. Please try again.',
         code: 'internal_error' as const,

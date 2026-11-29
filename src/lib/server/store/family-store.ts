@@ -19,6 +19,7 @@ import {
   normalizeEmail,
   parseLocalDay,
   recordFailedPinAttempt,
+  resetPinLockout,
   type AccentColorId,
   type BeltId,
   type BeltStep,
@@ -34,6 +35,7 @@ import {
   FAMILY_DOC_PATH,
   StoreError,
   type ChoreRecord,
+  type ConfirmMemberPinSuccessResult,
   type ConsumeRateLimitInput,
   type CreateChoreInput,
   type CreateDeviceLinkInput,
@@ -63,6 +65,7 @@ import {
 export { COLLECTIONS, FAMILY_DOC_PATH, StoreError } from './types';
 export type {
   ChoreRecord,
+  ConfirmMemberPinSuccessResult,
   ConsumeRateLimitInput,
   CreateChoreInput,
   CreateDeviceLinkInput,
@@ -1041,6 +1044,71 @@ export function createFamilyStore(db?: Firestore): FamilyStore {
         });
         tx.update(famRef, { rev: family.rev + 1 });
         return updated;
+      });
+    },
+
+    async confirmMemberPinSuccess(
+      memberId: string,
+      expectedPinHash: string,
+      nowIso: string
+    ): Promise<ConfirmMemberPinSuccessResult> {
+      const firestore = resolveDb();
+      const famRef = familyRef(firestore);
+      const memberRef = firestore.collection(COLLECTIONS.members).doc(memberId);
+      const now = new Date(nowIso);
+
+      return firestore.runTransaction(async (tx) => {
+        const [famSnap, memberSnap] = await Promise.all([tx.get(famRef), tx.get(memberRef)]);
+        if (!famSnap.exists || !famSnap.data()) {
+          throw new StoreError('family_not_found', 'Family has not been set up.');
+        }
+        if (!memberSnap.exists || !memberSnap.data()) {
+          throw new StoreError('member_not_found', `Member "${memberId}" does not exist.`);
+        }
+
+        const family = parseFamilyRecord(famSnap.data()!);
+        const existing = parseMemberRecord(memberSnap.id, memberSnap.data()!);
+
+        if (existing.archivedAt !== undefined) {
+          return { ok: false, reason: 'archived', member: existing };
+        }
+
+        const currentState: PinLockoutState = {
+          pinFails: existing.pinFails,
+          pinLockedUntil: existing.pinLockedUntil,
+          pinLockedPermanent: existing.pinLockedPermanent
+        };
+        if (getPinLockoutStatus(currentState, now).locked) {
+          return { ok: false, reason: 'locked', member: existing };
+        }
+
+        if (existing.pinHash !== expectedPinHash) {
+          return { ok: false, reason: 'pin_changed', member: existing };
+        }
+
+        if (
+          existing.pinFails === 0 &&
+          existing.pinLockedUntil === null &&
+          !existing.pinLockedPermanent
+        ) {
+          return { ok: true, member: existing };
+        }
+
+        const cleared = resetPinLockout();
+        const updated: MemberRecord = {
+          ...existing,
+          pinFails: cleared.pinFails,
+          pinLockedUntil: cleared.pinLockedUntil,
+          pinLockedPermanent: cleared.pinLockedPermanent
+        };
+
+        tx.update(memberRef, {
+          pinFails: updated.pinFails,
+          pinLockedUntil: updated.pinLockedUntil,
+          pinLockedPermanent: updated.pinLockedPermanent
+        });
+        tx.update(famRef, { rev: family.rev + 1 });
+        return { ok: true, member: updated };
       });
     },
 

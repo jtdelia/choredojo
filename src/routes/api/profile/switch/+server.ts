@@ -1,7 +1,7 @@
 import { json } from '@sveltejs/kit';
 import { defaultDestinationForSession } from '$lib/server/auth';
 import { FamilyServiceError, getFamilyService } from '$lib/server/family-service';
-import { familyServiceErrorToHttpStatus } from '$lib/server/http-errors';
+import { familyServiceErrorToHttpStatus, safeErrorCode } from '$lib/server/http-errors';
 import type { RequestHandler } from './$types';
 
 const NO_STORE_HEADERS = {
@@ -67,10 +67,7 @@ export const POST: RequestHandler = async ({ request, locals }) => {
       );
     }
 
-    console.error(
-      'Profile switch failed:',
-      error instanceof Error ? error.message : 'Unknown error'
-    );
+    console.error('Profile switch failed', { code: safeErrorCode(error) });
     return json(
       { error: 'Unable to switch profile right now.' },
       { status: 500, headers: NO_STORE_HEADERS }

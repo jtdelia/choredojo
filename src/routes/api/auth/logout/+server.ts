@@ -5,6 +5,7 @@ import {
   SESSION_COOKIE_NAME
 } from '$lib/server/auth';
 import { getFamilyService } from '$lib/server/family-service';
+import { safeErrorCode } from '$lib/server/http-errors';
 import type { RequestHandler } from './$types';
 
 const NO_STORE_HEADERS = {
@@ -19,7 +20,7 @@ export const POST: RequestHandler = async ({ request, url, locals, cookies }) =>
     try {
       await familyService.signOut(rawToken);
     } catch (error) {
-      console.error('Sign-out failed:', error instanceof Error ? error.message : 'Unknown error');
+      console.error('Sign-out failed', { code: safeErrorCode(error) });
     }
   }
 

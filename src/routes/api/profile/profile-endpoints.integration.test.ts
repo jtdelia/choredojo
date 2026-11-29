@@ -12,6 +12,7 @@ import {
 } from '$lib/server/testing/emulators';
 import { POST as lockBoardPost } from './lock-board/+server';
 import { POST as switchPost } from './switch/+server';
+import { POST as touchBoardPost } from './touch-board/+server';
 
 const FAST_PIN_PARAMS = { t: 1, m: 1024, p: 1, dkLen: 32 };
 
@@ -222,6 +223,28 @@ describe('POST /api/profile/switch and POST /api/profile/lock-board (integration
         activeMemberId: null,
         canAccessParent: false
       }
+    });
+  });
+
+  it('allows board sessions to refresh activity via touch-board and rejects non-board sessions', async () => {
+    const { service, parentId, parentSession } = await seedFamily();
+
+    const nonBoard = await touchBoardPost({
+      locals: { familyService: service, session: parentSession }
+    } as unknown as Parameters<typeof touchBoardPost>[0]);
+    expect(nonBoard.status).toBe(403);
+
+    const board = await service.markDeviceAsFamilyBoard(parentSession);
+    const unlocked = await service.switchProfile(board.session, parentId, '1234');
+
+    const touched = await touchBoardPost({
+      locals: { familyService: service, session: unlocked }
+    } as unknown as Parameters<typeof touchBoardPost>[0]);
+    expect(touched.status).toBe(200);
+    expect(await touched.json()).toMatchObject({
+      ok: true,
+      parentUnlocked: true,
+      activeMemberId: parentId
     });
   });
 });

@@ -1848,5 +1848,75 @@ describe('Family service', () => {
       // Session doc has been deleted from Firestore
       expect(await service.resolveSession(parentToken)).toBeNull();
     });
+
+    it('rejects a matching PIN transactionally if a concurrent wrong attempt locks the profile or PIN changes mid-flight', async () => {
+      const { service, clock, store, parentSession, riley } = await setupSampleFamily();
+      const { code } = await service.createDeviceLinkCode(parentSession);
+      const kidDevice = await service.redeemDeviceLinkCode(code);
+
+      // Accumulate 4 failures first
+      for (let i = 0; i < 4; i++) {
+        await expect(
+          service.switchProfile(kidDevice.session, riley.id, '0000')
+        ).rejects.toMatchObject({ code: 'invalid_pin' });
+      }
+
+      // Simulate a concurrent 5th wrong attempt locking the member while a matching verify is in flight
+      const racingStore = {
+        ...store,
+        async getMember(memberId: string) {
+          const snapshot = await store.getMember(memberId);
+          if (memberId === riley.id) {
+            await store.recordMemberPinFailure(riley.id, clock.now().toISOString());
+          }
+          return snapshot;
+        }
+      };
+
+      const racingService = createFamilyService({
+        store: racingStore,
+        clock,
+        allowlistedParentEmails: ['mom@family.org'],
+        pinHashParams: FAST_TEST_PIN_PARAMS
+      });
+
+      await expect(
+        racingService.switchProfile(kidDevice.session, riley.id, '4321')
+      ).rejects.toMatchObject({
+        code: 'pin_locked',
+        pinLockout: { locked: true, reason: 'temporary', attempts: 5 }
+      });
+
+      // Lockout remains intact in Firestore (was NOT cleared by the racing correct attempt)
+      const persisted = await store.getMember(riley.id);
+      expect(persisted?.pinFails).toBe(5);
+      expect(persisted?.pinLockedUntil).not.toBeNull();
+    });
+
+    it('keeps newly issued kid session when post-redemption rate-limit cleanup fails transiently', async () => {
+      const { service, clock, store, parentSession, riley } = await setupSampleFamily();
+      const { code } = await service.createDeviceLinkCode(parentSession, {
+        lockedKidId: riley.id
+      });
+
+      const flakyCleanupService = createFamilyService({
+        store: {
+          ...store,
+          async resetRateLimit() {
+            throw new Error('transient firestore cleanup failure');
+          }
+        },
+        clock,
+        allowlistedParentEmails: ['mom@family.org'],
+        pinHashParams: FAST_TEST_PIN_PARAMS
+      });
+
+      const redeemed = await flakyCleanupService.redeemDeviceLinkCode(code, null, {
+        rateLimitKey: '198.51.100.77'
+      });
+      expect(redeemed.token.length).toBeGreaterThan(20);
+      expect(redeemed.session.kind).toBe('kid');
+      expect(redeemed.session.activeMemberId).toBe(riley.id);
+    });
   });
 });

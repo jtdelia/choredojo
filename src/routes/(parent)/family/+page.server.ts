@@ -16,7 +16,7 @@ import {
   getFamilyService,
   type UpdateMemberInput
 } from '$lib/server/family-service';
-import { familyServiceErrorToHttpStatus } from '$lib/server/http-errors';
+import { familyServiceErrorToHttpStatus, safeErrorCode } from '$lib/server/http-errors';
 import type { Actions, PageServerLoad } from './$types';
 
 type FamilyActionName =
@@ -49,10 +49,7 @@ function handleActionError(
       ...extra
     });
   }
-  console.error(
-    `Family action "${action}" failed:`,
-    err instanceof Error ? err.message : 'Unknown'
-  );
+  console.error('Family action failed', { action, code: safeErrorCode(err) });
   return fail(500, {
     action,
     success: false as const,

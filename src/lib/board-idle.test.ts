@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  BOARD_ACTIVITY_REFRESH_MS,
   BOARD_IDLE_RETRY_INITIAL_MS,
   BOARD_IDLE_RETURN_MS,
   startBoardIdleTimer,
@@ -134,6 +135,38 @@ describe('board 2-minute idle return timer', () => {
 
     await vi.advanceTimersByTimeAsync(BOARD_IDLE_RETURN_MS);
     expect(onIdle).toHaveBeenCalledTimes(2);
+
+    stop();
+  });
+
+  it('propagates real user activity to onActivity at most once per activityRefreshMs', async () => {
+    const fake = createFakeTarget();
+    const onIdle = vi.fn();
+    const onActivity = vi.fn();
+
+    const stop = startBoardIdleTimer({
+      onIdle,
+      onActivity,
+      target: fake.target
+    });
+
+    // Immediate burst before throttle window elapses does not spam server
+    fake.emit('pointerdown');
+    fake.emit('scroll');
+    expect(onActivity).not.toHaveBeenCalled();
+
+    // After 60s throttle window, user activity sends exactly one bounded refresh
+    await vi.advanceTimersByTimeAsync(BOARD_ACTIVITY_REFRESH_MS);
+    fake.emit('scroll');
+    fake.emit('keydown');
+    fake.emit('pointerdown');
+    expect(onActivity).toHaveBeenCalledTimes(1);
+
+    // Another 60s later, next activity sends a second refresh while preventing idle return
+    await vi.advanceTimersByTimeAsync(BOARD_ACTIVITY_REFRESH_MS);
+    fake.emit('touchstart');
+    expect(onActivity).toHaveBeenCalledTimes(2);
+    expect(onIdle).not.toHaveBeenCalled();
 
     stop();
   });

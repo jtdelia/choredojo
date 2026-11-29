@@ -97,6 +97,33 @@ export async function lockBoardRequest(): Promise<LockBoardResult> {
   }
 }
 
+export async function touchBoardActivityRequest(): Promise<{
+  ok: boolean;
+  parentUnlocked?: boolean;
+}> {
+  try {
+    const response = await fetch('/api/profile/touch-board', {
+      method: 'POST',
+      headers: { accept: 'application/json' }
+    });
+
+    if (!response.ok) {
+      return { ok: false };
+    }
+
+    const payload = (await response.json().catch(() => ({}))) as {
+      ok?: boolean;
+      parentUnlocked?: boolean;
+    };
+    return {
+      ok: Boolean(payload.ok),
+      parentUnlocked: payload.parentUnlocked
+    };
+  } catch {
+    return { ok: false };
+  }
+}
+
 export async function logoutRequest(): Promise<{ redirectTo: string }> {
   try {
     const response = await fetch('/api/auth/logout', {

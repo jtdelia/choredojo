@@ -1,5 +1,6 @@
 export const BOARD_IDLE_RETURN_MS = 2 * 60 * 1000;
 export const BOARD_IDLE_RETRY_INITIAL_MS = 5 * 1000;
+export const BOARD_ACTIVITY_REFRESH_MS = 60 * 1000;
 
 export interface BoardIdleTargetLike {
   addEventListener(type: string, listener: () => void, options?: AddEventListenerOptions): void;
@@ -8,8 +9,11 @@ export interface BoardIdleTargetLike {
 
 export interface StartBoardIdleTimerOptions {
   onIdle: () => void | boolean | Promise<void | boolean>;
+  onActivity?: () => void | Promise<void>;
   timeoutMs?: number;
   initialRetryMs?: number;
+  activityRefreshMs?: number;
+  now?: () => number;
   target?: BoardIdleTargetLike;
 }
 
@@ -19,9 +23,13 @@ export function startBoardIdleTimer(options: StartBoardIdleTimerOptions): () => 
   const target = options.target ?? (typeof window !== 'undefined' ? window : null);
   const timeoutMs = options.timeoutMs ?? BOARD_IDLE_RETURN_MS;
   const initialRetryMs = Math.min(options.initialRetryMs ?? BOARD_IDLE_RETRY_INITIAL_MS, timeoutMs);
+  const activityRefreshMs = options.activityRefreshMs ?? BOARD_ACTIVITY_REFRESH_MS;
+  const getNow = options.now ?? (() => Date.now());
 
   let stopped = false;
   let inFlight = false;
+  let activityRefreshInFlight = false;
+  let lastActivityRefreshAt = getNow();
   let activityDuringCall = false;
   let retryDelayMs = initialRetryMs;
   let timer: ReturnType<typeof setTimeout> | null = null;
@@ -83,8 +91,28 @@ export function startBoardIdleTimer(options: StartBoardIdleTimerOptions): () => 
     }, delayMs);
   }
 
+  function maybeRefreshActivity(): void {
+    if (!options.onActivity || stopped || activityRefreshInFlight) {
+      return;
+    }
+    const nowMs = getNow();
+    if (nowMs - lastActivityRefreshAt < activityRefreshMs) {
+      return;
+    }
+    activityRefreshInFlight = true;
+    lastActivityRefreshAt = nowMs;
+    Promise.resolve(options.onActivity())
+      .catch(() => {
+        // Ignore transient activity refresh errors; next activity window will retry.
+      })
+      .finally(() => {
+        activityRefreshInFlight = false;
+      });
+  }
+
   const handleActivity = () => {
     retryDelayMs = initialRetryMs;
+    maybeRefreshActivity();
     if (inFlight) {
       activityDuringCall = true;
       return;

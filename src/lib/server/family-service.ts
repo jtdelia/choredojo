@@ -1968,10 +1968,18 @@ export function createFamilyService(deps: FamilyServiceDependencies): FamilyServ
       }
 
       if (customDeviceLinkRateLimiter) {
-        customDeviceLinkRateLimiter.reset(rateLimitKey);
+        try {
+          customDeviceLinkRateLimiter.reset(rateLimitKey);
+        } catch {
+          // Best-effort cleanup; link redemption already committed.
+        }
       } else {
-        const resetRateLimit = requireStoreMethod(deps.store, 'resetRateLimit');
-        await resetRateLimit(DEVICE_LINK_RATE_LIMIT_SCOPE, rateLimitKey);
+        try {
+          const resetRateLimit = requireStoreMethod(deps.store, 'resetRateLimit');
+          await resetRateLimit(DEVICE_LINK_RATE_LIMIT_SCOPE, rateLimitKey);
+        } catch {
+          // Best-effort cleanup; never drop the newly issued kid session token after commit.
+        }
       }
 
       return {
@@ -2056,8 +2064,8 @@ export function createFamilyService(deps: FamilyServiceDependencies): FamilyServ
       }
 
       const getMember = requireStoreMethod(deps.store, 'getMember');
-      const updateMemberPinLockout = requireStoreMethod(deps.store, 'updateMemberPinLockout');
       const recordMemberPinFailure = requireStoreMethod(deps.store, 'recordMemberPinFailure');
+      const confirmMemberPinSuccess = requireStoreMethod(deps.store, 'confirmMemberPinSuccess');
       const updateSession = requireStoreMethod(deps.store, 'updateSession');
 
       const target = await getMember(trimmedTargetId);
@@ -2133,8 +2141,41 @@ export function createFamilyService(deps: FamilyServiceDependencies): FamilyServ
           });
         }
 
-        if (target.pinFails > 0 || target.pinLockedUntil !== null || target.pinLockedPermanent) {
-          await updateMemberPinLockout(target.id, resetPinLockout());
+        const confirmed = await confirmMemberPinSuccess(
+          target.id,
+          target.pinHash,
+          now.toISOString()
+        );
+        if (!confirmed.ok) {
+          switch (confirmed.reason) {
+            case 'locked': {
+              const latestStatus = getPinLockoutStatus(
+                {
+                  pinFails: confirmed.member.pinFails,
+                  pinLockedUntil: confirmed.member.pinLockedUntil,
+                  pinLockedPermanent: confirmed.member.pinLockedPermanent
+                },
+                now
+              );
+              const message = latestStatus.locked
+                ? formatPinLockoutMessage(latestStatus)
+                : 'Too many wrong PIN attempts. Please try again later.';
+              throw new FamilyServiceError('pin_locked', message, {
+                pinLockout: latestStatus
+              });
+            }
+            case 'pin_changed':
+              throw new FamilyServiceError(
+                'invalid_pin',
+                'PIN was updated. Please enter the current PIN.'
+              );
+            case 'archived':
+              throw new FamilyServiceError('forbidden', 'Archived profiles cannot be selected.', {
+                switchRejectionReason: 'archived'
+              });
+            default:
+              return assertNever(confirmed.reason);
+          }
         }
       }
 

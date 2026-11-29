@@ -1934,7 +1934,6 @@ describe('Family service', () => {
       const { code } = await service.createDeviceLinkCode(parentSession);
       const kidDevice = await service.redeemDeviceLinkCode(code);
 
-      // Accumulate 1 failure so we can verify failures aren't cleared when expired session fails
       await expect(
         service.switchProfile(kidDevice.session, riley.id, '0000')
       ).rejects.toMatchObject({ code: 'invalid_pin' });
@@ -1944,7 +1943,6 @@ describe('Family service', () => {
         async getMember(memberId: string) {
           const snapshot = await store.getMember(memberId);
           if (memberId === riley.id) {
-            // Expire the session after requireLiveSession() passed, before transaction commit
             const sessions = await store.listSessions();
             const kidSess = sessions.find((s) => s.id === kidDevice.session.sessionId)!;
             await store.updateSession(kidSess.tokenHash, {
@@ -1966,7 +1964,7 @@ describe('Family service', () => {
         racingService.switchProfile(kidDevice.session, riley.id, '4321')
       ).rejects.toMatchObject({ code: 'unauthenticated' });
 
-      // Expired session was deleted rather than renewed, and PIN fails were not cleared
+      expect(await store.getSessionById(kidDevice.session.sessionId)).toBeNull();
       expect(await service.resolveSession(kidDevice.token, { touch: false })).toBeNull();
       const persisted = await store.getMember(riley.id);
       expect(persisted?.pinFails).toBe(1);

@@ -12,14 +12,17 @@
     WEEKDAY_OPTIONS,
     formatCentsToDollarInput,
     formatLocalDayShort,
+    parseChoreCreateFormData,
     parseDollarAmountToCents,
+    validateChoreCreateInput,
     type ChorePrefillRequestClientView,
     type ClientChoreMode,
     type ClientChoreRepeat,
     type ClientLocalDay,
     type ClientWeekday,
     type KidSummaryClientView,
-    type ParentChoreItemClientView
+    type ParentChoreItemClientView,
+    type ParsedChoreCreateInput
   } from './chore-form-helpers';
 
   export type ChoreEditorMode = 'create' | 'edit' | 'fromRequest';
@@ -35,6 +38,7 @@
     prefillRequest: ChorePrefillRequestClientView | null;
     defaultKidId?: string | null;
     onSaved?: (message: string, action: ChoreEditorSavedAction) => void;
+    onQueueFromRequest?: (payload: { requestId: string; chore: ParsedChoreCreateInput }) => void;
     onClose?: () => void;
   }
 
@@ -47,6 +51,7 @@
     prefillRequest,
     defaultKidId = null,
     onSaved,
+    onQueueFromRequest,
     onClose
   }: Props = $props();
 
@@ -288,7 +293,28 @@
     id="chore-editor-form"
     method="POST"
     action={formAction}
-    use:enhance={() => {
+    use:enhance={({ formData, cancel }) => {
+      if (mode === 'fromRequest' && prefillRequest && onQueueFromRequest) {
+        const parsed = parseChoreCreateFormData(formData);
+        if (!parsed.ok) {
+          cancel();
+          errorMessage = parsed.error;
+          return;
+        }
+        const validated = validateChoreCreateInput(parsed.input);
+        if (!validated.ok) {
+          cancel();
+          errorMessage = validated.error;
+          return;
+        }
+        cancel();
+        errorMessage = null;
+        const requestId = prefillRequest.id;
+        open = false;
+        onQueueFromRequest({ requestId, chore: validated.input });
+        return;
+      }
+
       submitting = true;
       errorMessage = null;
       const submittedAction: ChoreEditorSavedAction =

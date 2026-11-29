@@ -2281,6 +2281,16 @@ export function createFamilyStore(db?: Firestore): FamilyStore {
             'Only pending completions can be sent back.'
           );
         }
+        if (
+          (input.expectedSubmittedAt !== undefined &&
+            existing.submittedAt !== input.expectedSubmittedAt) ||
+          (input.expectedKidId !== undefined && existing.kidId !== input.expectedKidId)
+        ) {
+          throw new StoreError(
+            'completion_stale',
+            'This completion changed since you loaded the approvals queue.'
+          );
+        }
 
         const updated: CompletionRecord = {
           id: existing.id,
@@ -2332,6 +2342,16 @@ export function createFamilyStore(db?: Firestore): FamilyStore {
             throw new StoreError(
               'completion_not_pending',
               'Only pending completions can be approved.'
+            );
+          }
+          if (
+            (input.expectedSubmittedAt !== undefined &&
+              existing.submittedAt !== input.expectedSubmittedAt) ||
+            (input.expectedKidId !== undefined && existing.kidId !== input.expectedKidId)
+          ) {
+            throw new StoreError(
+              'completion_stale',
+              'This completion changed since you loaded the approvals queue.'
             );
           }
 

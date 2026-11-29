@@ -9,7 +9,9 @@
   import SendBackReasonSheet from '$lib/components/approvals/SendBackReasonSheet.svelte';
   import {
     commitApprovalAction,
-    type ApprovalApiPayload
+    recordDeferredCommitNotice,
+    type ApprovalApiPayload,
+    type ApprovalCompletionTarget
   } from '$lib/components/approvals/approvals-helpers';
   import MemberAvatar from '$lib/components/MemberAvatar.svelte';
   import { UndoToast, createUndoQueue, formatUsdCents } from '$lib/components/ui';
@@ -39,6 +41,13 @@
 
   const visibleCompletions = $derived(
     data.completions.filter((item) => !hiddenCompletionIds.has(item.id))
+  );
+  const visibleCompletionTargets = $derived<ApprovalCompletionTarget[]>(
+    visibleCompletions.map((item) => ({
+      completionId: item.id,
+      expectedSubmittedAt: item.submittedAt,
+      expectedKidId: item.kidId
+    }))
   );
   const visibleRequests = $derived(data.requests.filter((item) => !hiddenRequestIds.has(item.id)));
   const visibleCompletionsTotalCents = $derived(
@@ -95,17 +104,22 @@
           keepalive: ctx.keepalive
         });
         if (!result.ok) {
-          if (result.status === 404 || result.status === 409) {
-            if (!destroyed) {
-              await invalidateAll();
-              restore();
-            }
+          if (destroyed) {
+            recordDeferredCommitNotice({
+              actionLabel: options.label,
+              error: result.error,
+              retryHref: '/manage/approve'
+            });
             return;
           }
-          if (!destroyed) {
+          if (result.status === 404 || result.status === 409) {
+            await invalidateAll();
             restore();
             actionError = result.error;
+            return;
           }
+          restore();
+          actionError = result.error;
           return;
         }
         if (!destroyed) {
@@ -114,10 +128,17 @@
         }
       },
       onError: () => {
-        if (!destroyed) {
-          restore();
-          actionError = 'Unable to save approval action. Please try again.';
+        const fallbackError = 'Unable to save approval action. Please try again.';
+        if (destroyed) {
+          recordDeferredCommitNotice({
+            actionLabel: options.label,
+            error: fallbackError,
+            retryHref: '/manage/approve'
+          });
+          return;
         }
+        restore();
+        actionError = fallbackError;
       }
     });
   }
@@ -128,7 +149,9 @@
       label: `Approved ${item.choreName} (${formatUsdCents(item.rewardCents)})`,
       payload: {
         action: 'approveCompletion',
-        completionId: item.id
+        completionId: item.id,
+        expectedSubmittedAt: item.submittedAt,
+        expectedKidId: item.kidId
       },
       hideCompletionIds: [item.id]
     });
@@ -145,8 +168,19 @@
       label: `Sent back ${item.choreName}`,
       payload:
         reason !== undefined
-          ? { action: 'sendBackCompletion', completionId: item.id, reason }
-          : { action: 'sendBackCompletion', completionId: item.id },
+          ? {
+              action: 'sendBackCompletion',
+              completionId: item.id,
+              reason,
+              expectedSubmittedAt: item.submittedAt,
+              expectedKidId: item.kidId
+            }
+          : {
+              action: 'sendBackCompletion',
+              completionId: item.id,
+              expectedSubmittedAt: item.submittedAt,
+              expectedKidId: item.kidId
+            },
       hideCompletionIds: [item.id]
     });
   }
@@ -157,18 +191,23 @@
       return;
     }
 
-    const targetIds = visibleCompletions.map((item) => item.id);
-    const count = targetIds.length;
+    const targets: ApprovalCompletionTarget[] = visibleCompletions.map((item) => ({
+      completionId: item.id,
+      expectedSubmittedAt: item.submittedAt,
+      expectedKidId: item.kidId
+    }));
+    const targetIds = targets.map((item) => item.completionId);
+    const count = targets.length;
     const totalLabel = formatUsdCents(visibleCompletionsTotalCents);
     const kidFilter = data.kidFilter ?? undefined;
 
     queueApprovalAction({
-      id: `approve-all:${kidFilter ?? 'all'}:${targetIds.join(',')}`,
+      id: `approve-all:${kidFilter ?? 'all'}:${targets.map((item) => `${item.completionId}@${item.expectedSubmittedAt}`).join(',')}`,
       label: `Approved ${count} ${count === 1 ? 'chore' : 'chores'} (${totalLabel})`,
       payload:
         kidFilter !== undefined
-          ? { action: 'approveAllCompletions', kidFilter }
-          : { action: 'approveAllCompletions' },
+          ? { action: 'approveAllCompletions', kidFilter, targets }
+          : { action: 'approveAllCompletions', targets },
       hideCompletionIds: targetIds
     });
   }
@@ -215,6 +254,7 @@
     {#if visibleCompletions.length > 0}
       <form method="POST" action="?/approveAllCompletions" onsubmit={handleApproveAllSubmit}>
         <input type="hidden" name="kidFilter" value={data.kidFilter ?? 'all'} />
+        <input type="hidden" name="targetsJson" value={JSON.stringify(visibleCompletionTargets)} />
         <button
           type="submit"
           class="inline-flex min-h-[44px] items-center justify-center rounded-xl bg-accent px-4 py-2 text-sm font-bold text-on-accent shadow-sm transition-colors hover:bg-accent-strong focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"

@@ -622,4 +622,186 @@ describe('Approvals API (/api/approvals) and /manage/approve server (integration
     const reconciliation = await service.reconcileFamilyLedgers();
     expect(reconciliation.ok).toBe(true);
   });
+
+  it('rejects stale completion approvals/send-backs with 409, approves only captured targets skipping stale/deleted items, and supports convertWantRequestToChore via /api/approvals', async () => {
+    const { service, parentSession, kid1Session, kid2Session, kid1Id, kid2Id } =
+      await seedFamilyWithKids();
+
+    const raceChore = await service.createChore(parentSession, {
+      name: 'Empty dishwasher',
+      icon: 'dishes',
+      rewardCents: 100,
+      mode: 'race',
+      kidIds: [kid1Id, kid2Id],
+      repeat: 'daily'
+    });
+    const choreA = await service.createChore(parentSession, {
+      name: 'Make bed',
+      icon: 'bed',
+      rewardCents: 50,
+      mode: 'each',
+      kidIds: [kid1Id],
+      repeat: 'daily'
+    });
+    const choreB = await service.createChore(parentSession, {
+      name: 'Feed pet',
+      icon: 'pet',
+      rewardCents: 75,
+      mode: 'each',
+      kidIds: [kid1Id],
+      repeat: 'daily'
+    });
+
+    // Riley submits race chore, then undoes, then Sam claims it
+    const rileyRace = await service.checkChore(kid1Session, raceChore.id);
+    await service.undoCompletion(kid1Session, rileyRace.id);
+    const samRace = await service.checkChore(kid2Session, raceChore.id);
+
+    // Delayed API approveCompletion & sendBackCompletion with Riley's snapshot return 409
+    const staleApproveRes = await callApprovalsApi({
+      service,
+      session: parentSession,
+      body: {
+        action: 'approveCompletion',
+        completionId: rileyRace.id,
+        expectedSubmittedAt: rileyRace.submittedAt,
+        expectedKidId: kid1Id
+      }
+    });
+    expect(staleApproveRes.status).toBe(409);
+    expect(await staleApproveRes.json()).toMatchObject({ code: 'conflict' });
+
+    const staleSendBackForm = await approvePageActions.sendBackCompletion(
+      makeFormActionEvent({
+        service,
+        session: parentSession,
+        fields: {
+          completionId: rileyRace.id,
+          expectedSubmittedAt: rileyRace.submittedAt,
+          expectedKidId: kid1Id,
+          reason: 'Try again'
+        }
+      })
+    );
+    expect(isActionFailure(staleSendBackForm)).toBe(true);
+    if (isActionFailure(staleSendBackForm)) {
+      expect(staleSendBackForm.status).toBe(409);
+    }
+
+    // approveAllCompletions with explicit targets skips stale/deleted targets and ignores uncaptured new completions
+    const compA = await service.checkChore(kid1Session, choreA.id);
+    const compB = await service.checkChore(kid1Session, choreB.id);
+    await service.undoCompletion(kid1Session, compB.id);
+
+    const approveAllRes = await callApprovalsApi({
+      service,
+      session: parentSession,
+      body: {
+        action: 'approveAllCompletions',
+        targets: [
+          {
+            completionId: compB.id,
+            expectedSubmittedAt: compB.submittedAt,
+            expectedKidId: compB.kidId
+          },
+          {
+            completionId: rileyRace.id,
+            expectedSubmittedAt: rileyRace.submittedAt,
+            expectedKidId: rileyRace.kidId
+          },
+          {
+            completionId: compA.id,
+            expectedSubmittedAt: compA.submittedAt,
+            expectedKidId: compA.kidId
+          }
+        ]
+      }
+    });
+    expect(approveAllRes.status).toBe(200);
+    expect(await approveAllRes.json()).toMatchObject({
+      ok: true,
+      action: 'approveAllCompletions',
+      approvedCount: 1,
+      totalCents: 50,
+      completionIds: [compA.id]
+    });
+
+    // Sam's race completion is still pending
+    const queue = await service.getApprovalsQueueView(parentSession);
+    expect(queue.completions.map((c) => c.id)).toEqual([samRace.id]);
+
+    // convertWantRequestToChore via POST /api/approvals
+    const wantReq = await service.createRequest(kid1Session, {
+      kind: 'want',
+      name: 'Mow the lawn',
+      icon: 'plant',
+      amountCents: 500
+    });
+
+    const kidConvertRes = await callApprovalsApi({
+      service,
+      session: kid1Session,
+      body: {
+        action: 'convertWantRequestToChore',
+        requestId: wantReq.id,
+        chore: {
+          name: 'Mow the lawn',
+          icon: 'plant',
+          rewardCents: 500,
+          mode: 'each',
+          kidIds: [kid1Id],
+          repeat: 'daily',
+          days: []
+        }
+      }
+    });
+    expect(kidConvertRes.status).toBe(403);
+
+    const convertRes = await callApprovalsApi({
+      service,
+      session: parentSession,
+      body: {
+        action: 'convertWantRequestToChore',
+        requestId: wantReq.id,
+        chore: {
+          name: 'Mow the lawn',
+          icon: 'plant',
+          rewardCents: 500,
+          mode: 'each',
+          kidIds: [kid1Id],
+          repeat: 'daily',
+          days: []
+        }
+      }
+    });
+    expect(convertRes.status).toBe(200);
+    expect(await convertRes.json()).toMatchObject({
+      ok: true,
+      action: 'convertWantRequestToChore',
+      request: { id: wantReq.id, status: 'approved' },
+      chore: { name: 'Mow the lawn', rewardCents: 500 }
+    });
+
+    // Second conversion of the same request returns 409 conflict
+    const repeatConvertRes = await callApprovalsApi({
+      service,
+      session: parentSession,
+      body: {
+        action: 'convertWantRequestToChore',
+        requestId: wantReq.id,
+        chore: {
+          name: 'Mow the lawn',
+          icon: 'plant',
+          rewardCents: 500,
+          mode: 'each',
+          kidIds: [kid1Id],
+          repeat: 'daily',
+          days: []
+        }
+      }
+    });
+    expect(repeatConvertRes.status).toBe(409);
+
+    expect((await service.reconcileFamilyLedgers()).ok).toBe(true);
+  });
 });

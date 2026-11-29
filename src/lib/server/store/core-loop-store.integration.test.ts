@@ -982,5 +982,92 @@ describe('Phase 2 Firestore store — chores, completions, and approvals (emulat
       expect(unseen[0]?.kind === 'approval' ? unseen[0].payload.oldBalanceCents : -1).toBe(0);
       expect(unseen[1]?.kind === 'approval' ? unseen[1].payload.newBalanceCents : -1).toBe(125);
     });
+
+    it('rejects approveCompletion and sendBackCompletion with completion_stale when submission version or race owner changed', async () => {
+      const db = getTestFirestore();
+      const store = createFamilyStore(db);
+      const setup = await seedFamily(store);
+      const [riley, sam] = setup.kids;
+      const day = parseLocalDay('2026-06-15');
+
+      const raceChore = await store.createChore({
+        name: 'Empty dishwasher',
+        icon: 'dishes',
+        rewardCents: 100,
+        enabled: true,
+        mode: 'race',
+        kidIds: [riley.id, sam.id],
+        repeat: 'daily',
+        days: []
+      });
+
+      // Riley submits, then undoes, then Sam claims the same deterministic race completion ID
+      const rileyComp = await store.submitCompletion({
+        choreId: raceChore.id,
+        kidId: riley.id,
+        date: day,
+        submittedAt: '2026-06-15T10:00:00.000Z'
+      });
+      await store.undoPendingCompletion({ completionId: rileyComp.id, kidId: riley.id });
+      const samComp = await store.submitCompletion({
+        choreId: raceChore.id,
+        kidId: sam.id,
+        date: day,
+        submittedAt: '2026-06-15T10:02:00.000Z'
+      });
+      expect(samComp.id).toBe(rileyComp.id);
+
+      // Delayed approve bound to Riley's reviewed snapshot must fail with completion_stale
+      await expect(
+        store.approveCompletion({
+          completionId: rileyComp.id,
+          decidedBy: setup.parent.id,
+          decidedAt: '2026-06-15T10:03:00.000Z',
+          expectedSubmittedAt: rileyComp.submittedAt,
+          expectedKidId: riley.id
+        })
+      ).rejects.toMatchObject({
+        name: 'StoreError',
+        code: 'completion_stale'
+      });
+
+      // Delayed sendBack bound to Riley's reviewed snapshot must also fail with completion_stale
+      await expect(
+        store.sendBackCompletion({
+          completionId: rileyComp.id,
+          decidedBy: setup.parent.id,
+          decidedAt: '2026-06-15T10:03:00.000Z',
+          reason: 'Missed glasses',
+          expectedSubmittedAt: rileyComp.submittedAt,
+          expectedKidId: riley.id
+        })
+      ).rejects.toMatchObject({
+        name: 'StoreError',
+        code: 'completion_stale'
+      });
+
+      // Sam's completion remains pending and neither kid was paid
+      const current = await store.getCompletion(samComp.id);
+      expect(current).toMatchObject({
+        id: samComp.id,
+        kidId: sam.id,
+        status: 'pending',
+        submittedAt: '2026-06-15T10:02:00.000Z'
+      });
+      expect((await store.getMember(riley.id))?.spendableCents).toBe(0);
+      expect((await store.getMember(sam.id))?.spendableCents).toBe(0);
+      expect(await store.listLedgerEntries()).toEqual([]);
+
+      // Approving with Sam's matching version succeeds and pays Sam
+      const approved = await store.approveCompletion({
+        completionId: samComp.id,
+        decidedBy: setup.parent.id,
+        decidedAt: '2026-06-15T10:04:00.000Z',
+        expectedSubmittedAt: samComp.submittedAt,
+        expectedKidId: sam.id
+      });
+      expect(approved.member.id).toBe(sam.id);
+      expect(approved.member.spendableCents).toBe(100);
+    });
   });
 });

@@ -1076,5 +1076,108 @@ describe('Phase 2 Core Loop — FamilyService Seam 1 (emulator integration)', ()
       });
       expect(rileyHome.balanceTile.todayEarnedCents).toBe(80);
     });
+
+    it('rejects stale approveCompletion / sendBackCompletion with conflict and approves only captured targets in approveAllCompletions while skipping stale or deleted items', async () => {
+      const { service, clock, parentSession, riley, sam, rileySession, samSession } =
+        await setupCoreLoopFamily();
+
+      const eachChoreA = await service.createChore(parentSession, {
+        name: 'Make bed',
+        icon: 'bed',
+        rewardCents: 50,
+        mode: 'each',
+        kidIds: [riley.id],
+        repeat: 'daily'
+      });
+      const eachChoreB = await service.createChore(parentSession, {
+        name: 'Feed pet',
+        icon: 'pet',
+        rewardCents: 75,
+        mode: 'each',
+        kidIds: [riley.id],
+        repeat: 'daily'
+      });
+      const eachChoreC = await service.createChore(parentSession, {
+        name: 'Water plants',
+        icon: 'plant',
+        rewardCents: 40,
+        mode: 'each',
+        kidIds: [riley.id],
+        repeat: 'daily'
+      });
+      const raceChore = await service.createChore(parentSession, {
+        name: 'Empty dishwasher',
+        icon: 'dishes',
+        rewardCents: 100,
+        mode: 'race',
+        kidIds: [riley.id, sam.id],
+        repeat: 'daily'
+      });
+
+      const compA = await service.checkChore(rileySession, eachChoreA.id);
+      const compB = await service.checkChore(rileySession, eachChoreB.id);
+      const rileyRaceComp = await service.checkChore(rileySession, raceChore.id);
+
+      // Riley undoes raceChore and Sam claims it at a later timestamp
+      await service.undoCompletion(rileySession, rileyRaceComp.id);
+      clock.advanceMs(30_000);
+      const samRaceComp = await service.checkChore(samSession, raceChore.id);
+
+      // Stale approveCompletion & sendBackCompletion for Riley's old race snapshot fail with 409 conflict
+      await expect(
+        service.approveCompletion(parentSession, rileyRaceComp.id, {
+          expectedSubmittedAt: rileyRaceComp.submittedAt,
+          expectedKidId: riley.id
+        })
+      ).rejects.toMatchObject({ name: 'FamilyServiceError', code: 'conflict' });
+      await expect(
+        service.sendBackCompletion(parentSession, rileyRaceComp.id, 'Still wet', {
+          expectedSubmittedAt: rileyRaceComp.submittedAt,
+          expectedKidId: riley.id
+        })
+      ).rejects.toMatchObject({ name: 'FamilyServiceError', code: 'conflict' });
+
+      // Riley undoes compB before approveAllCompletions runs, and submits compC AFTER targets were captured
+      await service.undoCompletion(rileySession, compB.id);
+      const compC = await service.checkChore(rileySession, eachChoreC.id);
+
+      // approveAllCompletions with captured targets:
+      // - compA: valid -> approved ($0.50)
+      // - compB: deleted/undone (completion_not_found) -> skipped cleanly
+      // - rileyRaceComp: stale owner/timestamp (completion_stale) -> skipped cleanly (Sam NOT paid!)
+      // - compC: not in targets -> NOT approved!
+      const batchResult = await service.approveAllCompletions(parentSession, {
+        targets: [
+          {
+            completionId: compB.id,
+            expectedSubmittedAt: compB.submittedAt,
+            expectedKidId: compB.kidId
+          },
+          {
+            completionId: rileyRaceComp.id,
+            expectedSubmittedAt: rileyRaceComp.submittedAt,
+            expectedKidId: rileyRaceComp.kidId
+          },
+          {
+            completionId: compA.id,
+            expectedSubmittedAt: compA.submittedAt,
+            expectedKidId: compA.kidId
+          }
+        ]
+      });
+
+      expect(batchResult).toEqual({
+        approvedCount: 1,
+        totalCents: 50,
+        completionIds: [compA.id]
+      });
+
+      // Sam's race completion and Riley's newly submitted compC must still be pending
+      const remainingQueue = await service.getApprovalsQueueView(parentSession);
+      expect(remainingQueue.completions.map((c) => c.id).sort()).toEqual(
+        [samRaceComp.id, compC.id].sort()
+      );
+      expect((await service.reconcileFamilyLedgers()).ok).toBe(true);
+    });
   });
 });

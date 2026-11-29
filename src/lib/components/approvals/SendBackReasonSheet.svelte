@@ -59,6 +59,8 @@
   >
     {#if item}
       <input type="hidden" name="completionId" value={item.id} />
+      <input type="hidden" name="expectedSubmittedAt" value={item.submittedAt} />
+      <input type="hidden" name="expectedKidId" value={item.kidId} />
     {/if}
 
     <div>

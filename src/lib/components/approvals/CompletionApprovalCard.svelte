@@ -76,6 +76,8 @@
           class="flex-1 sm:flex-none"
         >
           <input type="hidden" name="completionId" value={item.id} />
+          <input type="hidden" name="expectedSubmittedAt" value={item.submittedAt} />
+          <input type="hidden" name="expectedKidId" value={item.kidId} />
           <button
             type="submit"
             class="inline-flex min-h-[44px] w-full items-center justify-center rounded-xl bg-accent px-4 py-2 text-sm font-bold text-on-accent transition-colors hover:bg-accent-strong focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent sm:w-auto"

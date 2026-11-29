@@ -1,9 +1,14 @@
 <script lang="ts">
   import { enhance } from '$app/forms';
-  import { goto } from '$app/navigation';
+  import { goto, invalidateAll } from '$app/navigation';
   import { resolve } from '$app/paths';
   import { page } from '$app/state';
   import type { Pathname } from '$app/types';
+  import { onDestroy } from 'svelte';
+  import {
+    commitApprovalAction,
+    recordDeferredCommitNotice
+  } from '$lib/components/approvals/approvals-helpers';
   import ChoreEditorSheet, {
     type ChoreEditorMode,
     type ChoreEditorSavedAction
@@ -11,14 +16,23 @@
   import {
     formatChoreScheduleSummary,
     formatPendingAssignmentNote,
-    type ParentChoreItemClientView
+    type ParentChoreItemClientView,
+    type ParsedChoreCreateInput
   } from '$lib/components/chores/chore-form-helpers';
   import MemberAvatar from '$lib/components/MemberAvatar.svelte';
-  import { ChoreIcon, formatUsdCents } from '$lib/components/ui';
+  import { ChoreIcon, UndoToast, createUndoQueue, formatUsdCents } from '$lib/components/ui';
   import { CURATED_ICONS } from '$lib/icons';
   import type { ActionData, PageData } from './$types';
 
   let { data, form }: { data: PageData; form: ActionData } = $props();
+
+  const undoQueue = createUndoQueue();
+  let destroyed = false;
+
+  onDestroy(() => {
+    destroyed = true;
+    undoQueue.destroy();
+  });
 
   let editorOpen = $state(false);
   let editorMode = $state<ChoreEditorMode>('create');
@@ -89,6 +103,70 @@
     if (action === 'convertRequestToChore') {
       void clearFromRequestParam();
     }
+  }
+
+  function handleQueueFromRequest(payload: {
+    requestId: string;
+    chore: ParsedChoreCreateInput;
+  }): void {
+    bannerMessage = null;
+    void clearFromRequestParam();
+    const label = `Added "${payload.chore.name}" as chore`;
+
+    undoQueue.enqueue({
+      id: `convert-request:${payload.requestId}`,
+      label,
+      onUndo: () => {
+        if (!destroyed) {
+          bannerTone = 'success';
+          bannerMessage = `Cancelled adding "${payload.chore.name}". The request is still pending.`;
+        }
+      },
+      commit: async (ctx) => {
+        const result = await commitApprovalAction(
+          {
+            action: 'convertWantRequestToChore',
+            requestId: payload.requestId,
+            chore: payload.chore
+          },
+          { keepalive: ctx.keepalive }
+        );
+        if (!result.ok) {
+          if (destroyed) {
+            recordDeferredCommitNotice({
+              actionLabel: label,
+              error: result.error,
+              retryHref: '/manage/approve'
+            });
+            return;
+          }
+          if (result.status === 404 || result.status === 409) {
+            await invalidateAll();
+          }
+          bannerTone = 'danger';
+          bannerMessage = result.error;
+          return;
+        }
+        if (!destroyed) {
+          bannerTone = 'success';
+          bannerMessage = `Added "${payload.chore.name}" from request.`;
+          await invalidateAll();
+        }
+      },
+      onError: () => {
+        const fallbackError = 'Unable to save chore from request. Please try again.';
+        if (destroyed) {
+          recordDeferredCommitNotice({
+            actionLabel: label,
+            error: fallbackError,
+            retryHref: '/manage/approve'
+          });
+          return;
+        }
+        bannerTone = 'danger';
+        bannerMessage = fallbackError;
+      }
+    });
   }
 
   function handleEditorClose(): void {
@@ -393,5 +471,8 @@
   prefillRequest={data.prefillRequest}
   defaultKidId={data.kidFilter}
   onSaved={handleEditorSaved}
+  onQueueFromRequest={handleQueueFromRequest}
   onClose={handleEditorClose}
 />
+
+<UndoToast queue={undoQueue} />

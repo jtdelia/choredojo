@@ -24,6 +24,7 @@ const STORE_ERROR_CODES: Record<StoreErrorCode, true> = {
   completion_already_claimed: true,
   completion_not_owner: true,
   completion_not_pending: true,
+  completion_stale: true,
   request_not_found: true,
   request_not_owner: true,
   request_not_pending: true,

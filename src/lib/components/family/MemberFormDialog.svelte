@@ -211,7 +211,7 @@
             <button
               type="button"
               onclick={clearAvatarToInitial}
-              class="min-h-[36px] rounded-lg px-2 text-xs font-semibold text-accent hover:bg-accent-soft focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+              class="min-h-[44px] rounded-lg px-2 text-xs font-semibold text-accent hover:bg-accent-soft focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
             >
               Use initial
             </button>

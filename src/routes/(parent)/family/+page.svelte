@@ -189,7 +189,7 @@
           bannerMessage = null;
         }}
         aria-label="Dismiss notice"
-        class="-my-1 -mr-1 inline-flex min-h-[36px] min-w-[36px] shrink-0 items-center justify-center rounded-lg text-xs font-bold hover:opacity-80 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+        class="-my-1 -mr-1 inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-lg text-xs font-bold hover:opacity-80 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
       >
         ✕
       </button>

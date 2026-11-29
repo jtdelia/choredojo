@@ -1,7 +1,33 @@
 export {
+  COLLECTIONS,
   createFamilyStore,
   FAMILY_DOC_PATH,
+  StoreError,
+  type ChoreRecord,
+  type CreateChoreInput,
+  type CreateDeviceLinkInput,
+  type CreateFamilySetupInput,
+  type CreateFamilySetupResult,
+  type CreateHabitInput,
+  type CreateMemberInput,
+  type CreateSessionInput,
+  type DeviceLinkRecord,
+  type ExportedDocument,
+  type FamilyDataExport,
   type FamilyRecord,
-  type FamilyStore
+  type FamilyStore,
+  type HabitRecord,
+  type MemberAllowance,
+  type MemberRecord,
+  type MemberStreak,
+  type RedeemDeviceLinkInput,
+  type RedeemDeviceLinkResult,
+  type SessionRecord,
+  type SetupKidInput,
+  type SetupParentInput,
+  type StoreErrorCode,
+  type UpdateFamilySettingsPatch,
+  type UpdateMemberPatch,
+  type UpdateSessionPatch
 } from './family-store';
-export { disposeRuntimeAdminApp, getRuntimeFirestore } from './firestore';
+export { disposeRuntimeAdminApp, getRuntimeAuth, getRuntimeFirestore } from './firestore';

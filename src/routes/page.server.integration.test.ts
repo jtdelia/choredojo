@@ -65,7 +65,7 @@ describe('GET / (+page.server.ts load)', () => {
   });
 
   it('degrades gracefully when Firestore is unavailable', async () => {
-    const failingStore: FamilyStore = {
+    const failingStore: Pick<FamilyStore, 'getFamily'> = {
       async getFamily() {
         throw new Error('14 UNAVAILABLE: emulator not running');
       }

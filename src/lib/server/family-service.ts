@@ -32,7 +32,7 @@ export type FamilyStatus =
     };
 
 export interface FamilyServiceDependencies {
-  store: FamilyStore;
+  store: Pick<FamilyStore, 'getFamily'>;
   clock: Clock;
   defaultTimezone?: string;
 }

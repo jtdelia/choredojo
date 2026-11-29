@@ -6,7 +6,7 @@ import { createFakeClock } from './testing/clock';
 
 describe('probeFamilyStatus', () => {
   it('resolves with Family status when the store responds before the timeout', async () => {
-    const store: FamilyStore = {
+    const store: Pick<FamilyStore, 'getFamily'> = {
       async getFamily() {
         return null;
       }
@@ -26,7 +26,7 @@ describe('probeFamilyStatus', () => {
   });
 
   it('rejects when the store hangs past the configured timeout', async () => {
-    const hangingStore: FamilyStore = {
+    const hangingStore: Pick<FamilyStore, 'getFamily'> = {
       getFamily() {
         return new Promise(() => {});
       }

@@ -1,6 +1,41 @@
 import { randomUUID } from 'node:crypto';
 import { formatPinLockoutMessage } from '$lib/pin-lockout';
 import {
+  createCoreLoopMethods,
+  type ActiveKidAccessContext,
+  type ApprovalCompletionItemView,
+  type ApprovalRequestItemView,
+  type ApprovalsQueueView,
+  type ApprovalsQueueViewOptions,
+  type ApproveAllCompletionsOptions,
+  type ApproveAllCompletionsResult,
+  type ApproveCompletionServiceResult,
+  type ApproveDidRequestServiceResult,
+  type ChoreFormInput,
+  type ChorePrefillRequestView,
+  type CoreLoopServiceMethods,
+  type CreateKidRequestInput,
+  type KidHomeBalanceTileView,
+  type KidHomeBeltTileView,
+  type KidHomeChoreItemView,
+  type KidHomeChoreStatus,
+  type KidHomeGoalTileView,
+  type KidHomeHabitItemView,
+  type KidHomeNearestGoalView,
+  type KidHomeRequestItemView,
+  type KidHomeTodayTileView,
+  type KidHomeView,
+  type KidSummary,
+  type MarkCelebrationsSeenResult,
+  type ParentAccessContext,
+  type ParentChoreItemView,
+  type ParentChorePendingChangeView,
+  type ParentChoresView,
+  type ParentChoresViewOptions,
+  type PendingApprovalsCount,
+  type UpdateChoreInput
+} from './core-loop-service';
+import {
   createGoogleIdTokenVerifier,
   generateDeviceLinkCode,
   generateSessionToken,
@@ -450,7 +485,39 @@ export interface FamilyServiceDependencies {
   deviceLinkRateLimiter?: DeviceLinkRateLimiter;
 }
 
-export interface FamilyService {
+export type {
+  ApprovalCompletionItemView,
+  ApprovalRequestItemView,
+  ApprovalsQueueView,
+  ApprovalsQueueViewOptions,
+  ApproveAllCompletionsOptions,
+  ApproveAllCompletionsResult,
+  ApproveCompletionServiceResult,
+  ApproveDidRequestServiceResult,
+  ChoreFormInput,
+  ChorePrefillRequestView,
+  CreateKidRequestInput,
+  KidHomeBalanceTileView,
+  KidHomeBeltTileView,
+  KidHomeChoreItemView,
+  KidHomeChoreStatus,
+  KidHomeGoalTileView,
+  KidHomeHabitItemView,
+  KidHomeNearestGoalView,
+  KidHomeRequestItemView,
+  KidHomeTodayTileView,
+  KidHomeView,
+  KidSummary,
+  MarkCelebrationsSeenResult,
+  ParentChoreItemView,
+  ParentChorePendingChangeView,
+  ParentChoresView,
+  ParentChoresViewOptions,
+  PendingApprovalsCount,
+  UpdateChoreInput
+};
+
+export interface FamilyService extends CoreLoopServiceMethods {
   getFamilyStatus(): Promise<FamilyStatus>;
   getRevision(): Promise<FamilyRevision>;
   addLocalDays(day: LocalDay, deltaDays: number): LocalDay;
@@ -996,7 +1063,74 @@ export function createFamilyService(deps: FamilyServiceDependencies): FamilyServ
     }
   }
 
+  async function tryParentAccess(
+    session: SessionContext | null | undefined,
+    now: Date
+  ): Promise<ParentAccessContext | null> {
+    try {
+      return await requireParentAccess(session, now);
+    } catch (error) {
+      if (error instanceof FamilyServiceError && error.code === 'forbidden') {
+        return null;
+      }
+      throw error;
+    }
+  }
+
+  async function requireActiveKidAccess(
+    session: SessionContext | null | undefined,
+    now: Date
+  ): Promise<ActiveKidAccessContext> {
+    const storedSession = await requireLiveSession(session, now);
+    const family = await deps.store.getFamily();
+    if (!family) {
+      throw new FamilyServiceError('setup_required', 'Family setup must be completed first.');
+    }
+    if (!storedSession.activeMemberId) {
+      throw new FamilyServiceError(
+        'forbidden',
+        'Select a kid profile before performing this action.'
+      );
+    }
+    if (
+      storedSession.kind === 'kid' &&
+      storedSession.lockedKidId !== null &&
+      storedSession.activeMemberId !== storedSession.lockedKidId
+    ) {
+      throw new FamilyServiceError('forbidden', 'This kid device is locked to another kid.');
+    }
+
+    const getMember = requireStoreMethod(deps.store, 'getMember');
+    const active = await getMember(storedSession.activeMemberId);
+    if (!active || active.role !== 'kid' || active.archivedAt !== undefined) {
+      throw new FamilyServiceError(
+        'forbidden',
+        'An active kid profile is required to perform this action.'
+      );
+    }
+
+    return {
+      storedSession,
+      kid: active,
+      family,
+      today: toLocalDay(now, family.timezone)
+    };
+  }
+
+  const coreLoop = createCoreLoopMethods({
+    store: deps.store,
+    clock: deps.clock,
+    createError: (code, message) => new FamilyServiceError(code, message),
+    requireStoreMethod: (method) => requireStoreMethod(deps.store, method),
+    requireLiveSession,
+    requireParentAccess,
+    requireActiveKidAccess,
+    tryParentAccess,
+    toMemberView
+  });
+
   return {
+    ...coreLoop,
     async getFamilyStatus(): Promise<FamilyStatus> {
       const family = await deps.store.getFamily();
       const now = deps.clock.now();

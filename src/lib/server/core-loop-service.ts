@@ -261,8 +261,20 @@ export interface MarkCelebrationsSeenResult {
   markedCount: number;
 }
 
+export interface CompletionVersionExpectation {
+  expectedSubmittedAt?: string;
+  expectedKidId?: string;
+}
+
+export interface ApproveCompletionTarget {
+  completionId: string;
+  expectedSubmittedAt: string;
+  expectedKidId: string;
+}
+
 export interface ApproveAllCompletionsOptions {
   kidFilter?: string;
+  targets?: readonly ApproveCompletionTarget[];
 }
 
 export interface ApproveAllCompletionsResult {
@@ -383,12 +395,14 @@ export interface CoreLoopServiceMethods {
   ): Promise<CompletionRecord>;
   approveCompletion(
     session: SessionContext | null | undefined,
-    completionId: string
+    completionId: string,
+    options?: CompletionVersionExpectation
   ): Promise<ApproveCompletionServiceResult>;
   sendBackCompletion(
     session: SessionContext | null | undefined,
     completionId: string,
-    reason?: string
+    reason?: string,
+    options?: CompletionVersionExpectation
   ): Promise<CompletionRecord>;
   approveAllCompletions(
     session: SessionContext | null | undefined,
@@ -603,6 +617,7 @@ export function mapStoreError(
     case 'completion_already_exists':
     case 'completion_already_claimed':
     case 'completion_not_pending':
+    case 'completion_stale':
     case 'request_not_pending':
     case 'request_wrong_kind':
     case 'ledger_entry_already_exists':
@@ -634,6 +649,32 @@ function requireNonEmptyId(
     throw createError('validation_error', `${label} is required.`);
   }
   return trimmed;
+}
+
+function normalizeCompletionVersionExpectation(
+  options: CompletionVersionExpectation | undefined,
+  createError: (code: FamilyServiceErrorCode, message: string) => Error
+): CompletionVersionExpectation {
+  if (options === undefined) {
+    return {};
+  }
+  const normalized: CompletionVersionExpectation = {};
+  if (options.expectedSubmittedAt !== undefined) {
+    if (
+      typeof options.expectedSubmittedAt !== 'string' ||
+      options.expectedSubmittedAt.trim().length === 0
+    ) {
+      throw createError('validation_error', 'Expected submitted timestamp must be non-empty.');
+    }
+    normalized.expectedSubmittedAt = options.expectedSubmittedAt.trim();
+  }
+  if (options.expectedKidId !== undefined) {
+    if (typeof options.expectedKidId !== 'string' || options.expectedKidId.trim().length === 0) {
+      throw createError('validation_error', 'Expected kid ID must be non-empty.');
+    }
+    normalized.expectedKidId = options.expectedKidId.trim();
+  }
+  return normalized;
 }
 
 export function createCoreLoopMethods(ctx: CoreLoopRuntimeContext): CoreLoopServiceMethods {
@@ -1021,18 +1062,21 @@ export function createCoreLoopMethods(ctx: CoreLoopRuntimeContext): CoreLoopServ
 
     async approveCompletion(
       session: SessionContext | null | undefined,
-      completionId: string
+      completionId: string,
+      options?: CompletionVersionExpectation
     ): Promise<ApproveCompletionServiceResult> {
       const now = ctx.clock.now();
       const { actor } = await ctx.requireParentAccess(session, now);
       const validCompletionId = requireNonEmptyId(completionId, 'Completion ID', ctx.createError);
+      const expectation = normalizeCompletionVersionExpectation(options, ctx.createError);
 
       const approveCompletion = ctx.requireStoreMethod('approveCompletion');
       try {
         const result = await approveCompletion({
           completionId: validCompletionId,
           decidedBy: actor.id,
-          decidedAt: now.toISOString()
+          decidedAt: now.toISOString(),
+          ...expectation
         });
         return {
           completion: result.completion,
@@ -1048,11 +1092,13 @@ export function createCoreLoopMethods(ctx: CoreLoopRuntimeContext): CoreLoopServ
     async sendBackCompletion(
       session: SessionContext | null | undefined,
       completionId: string,
-      reason?: string
+      reason?: string,
+      options?: CompletionVersionExpectation
     ): Promise<CompletionRecord> {
       const now = ctx.clock.now();
       const { actor } = await ctx.requireParentAccess(session, now);
       const validCompletionId = requireNonEmptyId(completionId, 'Completion ID', ctx.createError);
+      const expectation = normalizeCompletionVersionExpectation(options, ctx.createError);
 
       let normalizedReason: string | undefined;
       if (reason !== undefined) {
@@ -1077,7 +1123,8 @@ export function createCoreLoopMethods(ctx: CoreLoopRuntimeContext): CoreLoopServ
           completionId: validCompletionId,
           decidedBy: actor.id,
           decidedAt: now.toISOString(),
-          reason: normalizedReason
+          reason: normalizedReason,
+          ...expectation
         });
       } catch (error) {
         throw mapStoreError(error, ctx.createError);
@@ -1092,27 +1139,70 @@ export function createCoreLoopMethods(ctx: CoreLoopRuntimeContext): CoreLoopServ
       const { actor } = await ctx.requireParentAccess(session, now);
       const kidFilter = normalizeKidFilter(options.kidFilter);
 
-      const listPendingCompletions = ctx.requireStoreMethod('listPendingCompletions');
       const approveCompletion = ctx.requireStoreMethod('approveCompletion');
+      let targets: ApproveCompletionTarget[];
 
-      const pending = await listPendingCompletions(kidFilter !== null ? { kidId: kidFilter } : {});
+      if (options.targets !== undefined) {
+        if (!Array.isArray(options.targets)) {
+          throw ctx.createError('validation_error', 'Approval targets must be an array.');
+        }
+        const seen = new Set<string>();
+        targets = [];
+        for (const rawTarget of options.targets) {
+          const completionId = requireNonEmptyId(
+            rawTarget?.completionId,
+            'Completion ID',
+            ctx.createError
+          );
+          const expectedSubmittedAt = requireNonEmptyId(
+            rawTarget?.expectedSubmittedAt,
+            'Expected submitted timestamp',
+            ctx.createError
+          );
+          const expectedKidId = requireNonEmptyId(
+            rawTarget?.expectedKidId,
+            'Expected kid ID',
+            ctx.createError
+          );
+          if (seen.has(completionId)) {
+            continue;
+          }
+          seen.add(completionId);
+          targets.push({ completionId, expectedSubmittedAt, expectedKidId });
+        }
+      } else {
+        const listPendingCompletions = ctx.requireStoreMethod('listPendingCompletions');
+        const pending = await listPendingCompletions(
+          kidFilter !== null ? { kidId: kidFilter } : {}
+        );
+        targets = pending.map((item) => ({
+          completionId: item.id,
+          expectedSubmittedAt: item.submittedAt,
+          expectedKidId: item.kidId
+        }));
+      }
+
       const decidedAt = now.toISOString();
       const completionIds: string[] = [];
       let totalCents = 0;
 
-      for (const item of pending) {
+      for (const target of targets) {
         try {
           const result = await approveCompletion({
-            completionId: item.id,
+            completionId: target.completionId,
             decidedBy: actor.id,
-            decidedAt
+            decidedAt,
+            expectedSubmittedAt: target.expectedSubmittedAt,
+            expectedKidId: target.expectedKidId
           });
           completionIds.push(result.completion.id);
           totalCents += result.completion.rewardCents;
         } catch (error) {
           if (
             error instanceof StoreError &&
-            (error.code === 'completion_not_pending' ||
+            (error.code === 'completion_not_found' ||
+              error.code === 'completion_not_pending' ||
+              error.code === 'completion_stale' ||
               error.code === 'ledger_entry_already_exists')
           ) {
             continue;

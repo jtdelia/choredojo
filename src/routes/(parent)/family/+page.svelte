@@ -54,6 +54,7 @@
   let boardBusy = $state(false);
   let busySessionId = $state<string | null>(null);
   let archivingKidId = $state<string | null>(null);
+  let togglingCelebrationsMemberId = $state<string | null>(null);
 
   const activeKids = $derived(data.activeMembers.filter((member) => member.role === 'kid'));
 
@@ -255,6 +256,54 @@
           </div>
 
           <div class="flex flex-wrap items-center gap-2 sm:shrink-0">
+            {#if member.role === 'kid'}
+              <form
+                method="POST"
+                action="?/toggleCelebrations"
+                use:enhance={() => {
+                  togglingCelebrationsMemberId = member.id;
+                  return async ({ update }) => {
+                    togglingCelebrationsMemberId = null;
+                    await update();
+                  };
+                }}
+              >
+                <input type="hidden" name="memberId" value={member.id} />
+                <input
+                  type="hidden"
+                  name="enabled"
+                  value={member.celebrationsOn ? 'false' : 'true'}
+                />
+                <button
+                  type="submit"
+                  role="switch"
+                  aria-checked={member.celebrationsOn}
+                  aria-label={`Celebrations for ${member.name}`}
+                  disabled={togglingCelebrationsMemberId === member.id}
+                  class="inline-flex min-h-[44px] min-w-[44px] items-center gap-2 rounded-xl border border-border-strong bg-surface px-3 py-2 text-xs font-semibold text-ink transition-colors hover:bg-surface-subtle focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:opacity-60"
+                >
+                  <span>Celebrations</span>
+                  <span
+                    aria-hidden="true"
+                    class={`relative inline-flex h-6 w-11 items-center rounded-full border transition-colors ${
+                      member.celebrationsOn
+                        ? 'border-accent bg-accent'
+                        : 'border-border-strong bg-surface-subtle'
+                    }`}
+                  >
+                    <span
+                      class={`inline-block h-4 w-4 rounded-full bg-white shadow-sm transition-transform motion-reduce:transition-none ${
+                        member.celebrationsOn ? 'translate-x-5' : 'translate-x-1'
+                      }`}
+                    ></span>
+                  </span>
+                  <span class="text-xs font-medium text-ink-secondary">
+                    {member.celebrationsOn ? 'On' : 'Off'}
+                  </span>
+                </button>
+              </form>
+            {/if}
+
             <button
               type="button"
               onclick={() => openEditMember(member)}

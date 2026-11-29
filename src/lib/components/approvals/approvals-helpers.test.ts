@@ -1,10 +1,17 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+  DEFERRED_COMMIT_NOTICE_EVENT,
+  clearDeferredCommitNotices,
   commitApprovalAction,
+  dismissDeferredCommitNotice,
   formatApprovalDateLabel,
   formatCentsForInput,
   parseApprovalApiPayload,
-  parseDollarInputToCents
+  parseApprovalCompletionTargets,
+  parseDollarInputToCents,
+  readDeferredCommitNotices,
+  recordDeferredCommitNotice,
+  type DeferredNoticeStorageLike
 } from './approvals-helpers';
 
 describe('approvals-helpers', () => {
@@ -109,6 +116,100 @@ describe('approvals-helpers', () => {
         ok: true,
         payload: { action: 'rejectRequest', requestId: 'req-2' }
       });
+
+      expect(
+        parseApprovalApiPayload({
+          action: 'approveCompletion',
+          completionId: 'c1',
+          expectedSubmittedAt: '2026-06-15T18:00:00.000Z',
+          expectedKidId: 'kid-1'
+        })
+      ).toEqual({
+        ok: true,
+        payload: {
+          action: 'approveCompletion',
+          completionId: 'c1',
+          expectedSubmittedAt: '2026-06-15T18:00:00.000Z',
+          expectedKidId: 'kid-1'
+        }
+      });
+
+      expect(
+        parseApprovalApiPayload({
+          action: 'sendBackCompletion',
+          completionId: 'c1',
+          reason: 'Redo',
+          expectedSubmittedAt: '2026-06-15T18:00:00.000Z',
+          expectedKidId: 'kid-1'
+        })
+      ).toEqual({
+        ok: true,
+        payload: {
+          action: 'sendBackCompletion',
+          completionId: 'c1',
+          reason: 'Redo',
+          expectedSubmittedAt: '2026-06-15T18:00:00.000Z',
+          expectedKidId: 'kid-1'
+        }
+      });
+
+      expect(
+        parseApprovalApiPayload({
+          action: 'approveAllCompletions',
+          kidFilter: 'kid-1',
+          targets: [
+            {
+              completionId: 'c1',
+              expectedSubmittedAt: '2026-06-15T18:00:00.000Z',
+              expectedKidId: 'kid-1'
+            }
+          ]
+        })
+      ).toEqual({
+        ok: true,
+        payload: {
+          action: 'approveAllCompletions',
+          kidFilter: 'kid-1',
+          targets: [
+            {
+              completionId: 'c1',
+              expectedSubmittedAt: '2026-06-15T18:00:00.000Z',
+              expectedKidId: 'kid-1'
+            }
+          ]
+        }
+      });
+
+      expect(
+        parseApprovalApiPayload({
+          action: 'convertWantRequestToChore',
+          requestId: 'req-want-1',
+          chore: {
+            name: 'Mow the lawn',
+            icon: 'plant',
+            rewardCents: 500,
+            mode: 'each',
+            kidIds: ['kid-1'],
+            repeat: 'daily',
+            days: []
+          }
+        })
+      ).toEqual({
+        ok: true,
+        payload: {
+          action: 'convertWantRequestToChore',
+          requestId: 'req-want-1',
+          chore: {
+            name: 'Mow the lawn',
+            icon: 'plant',
+            rewardCents: 500,
+            mode: 'each',
+            kidIds: ['kid-1'],
+            repeat: 'daily',
+            days: []
+          }
+        }
+      });
     });
 
     it('rejects unknown actions and invalid parameters', () => {
@@ -117,6 +218,57 @@ describe('approvals-helpers', () => {
       expect(parseApprovalApiPayload({ action: 'approveCompletion', completionId: '' }).ok).toBe(
         false
       );
+      expect(
+        parseApprovalApiPayload({
+          action: 'approveCompletion',
+          completionId: 'c1',
+          expectedSubmittedAt: '   '
+        }).ok
+      ).toBe(false);
+      expect(
+        parseApprovalApiPayload({
+          action: 'sendBackCompletion',
+          completionId: 'c1',
+          expectedKidId: ''
+        }).ok
+      ).toBe(false);
+      expect(
+        parseApprovalApiPayload({
+          action: 'approveAllCompletions',
+          targets: [{ completionId: 'c1', expectedSubmittedAt: '2026-06-15T18:00:00.000Z' }]
+        }).ok
+      ).toBe(false);
+      expect(parseApprovalCompletionTargets('not-an-array').ok).toBe(false);
+      expect(
+        parseApprovalApiPayload({
+          action: 'convertWantRequestToChore',
+          requestId: '',
+          chore: {
+            name: 'Mow lawn',
+            icon: 'plant',
+            rewardCents: 100,
+            mode: 'each',
+            kidIds: ['kid-1'],
+            repeat: 'daily',
+            days: []
+          }
+        }).ok
+      ).toBe(false);
+      expect(
+        parseApprovalApiPayload({
+          action: 'convertWantRequestToChore',
+          requestId: 'req-1',
+          chore: {
+            name: '',
+            icon: 'plant',
+            rewardCents: 100,
+            mode: 'each',
+            kidIds: ['kid-1'],
+            repeat: 'daily',
+            days: []
+          }
+        }).ok
+      ).toBe(false);
       expect(
         parseApprovalApiPayload({
           action: 'sendBackCompletion',
@@ -197,6 +349,66 @@ describe('approvals-helpers', () => {
         error: 'Completion is not pending.',
         code: 'conflict'
       });
+    });
+  });
+
+  describe('deferred commit notices', () => {
+    function createMemoryStorage(): DeferredNoticeStorageLike {
+      const map = new Map<string, string>();
+      return {
+        getItem(key) {
+          return map.get(key) ?? null;
+        },
+        setItem(key, value) {
+          map.set(key, value);
+        },
+        removeItem(key) {
+          map.delete(key);
+        }
+      };
+    }
+
+    it('records, reads, dismisses, and clears notices while dispatching change events', () => {
+      const storage = createMemoryStorage();
+      const dispatched: string[] = [];
+      const eventTarget: Pick<EventTarget, 'dispatchEvent'> = {
+        dispatchEvent(event) {
+          dispatched.push(event.type);
+          return true;
+        }
+      };
+
+      const first = recordDeferredCommitNotice(
+        {
+          actionLabel: 'Approved Make bed ($0.50)',
+          error: 'This completion changed since you loaded the approvals queue.'
+        },
+        { storage, eventTarget, now: () => 1_700_000_000_000 }
+      );
+      const second = recordDeferredCommitNotice(
+        {
+          actionLabel: 'Added "Mow lawn" as chore',
+          error: 'Network error while saving approval action.',
+          retryHref: '/manage/approve'
+        },
+        { storage, eventTarget, now: () => 1_700_000_001_000 }
+      );
+
+      expect(readDeferredCommitNotices({ storage })).toEqual([first, second]);
+      expect(dispatched).toEqual([DEFERRED_COMMIT_NOTICE_EVENT, DEFERRED_COMMIT_NOTICE_EVENT]);
+
+      const remaining = dismissDeferredCommitNotice(first.id, { storage, eventTarget });
+      expect(remaining).toEqual([second]);
+      expect(readDeferredCommitNotices({ storage })).toEqual([second]);
+
+      clearDeferredCommitNotices({ storage, eventTarget });
+      expect(readDeferredCommitNotices({ storage })).toEqual([]);
+    });
+
+    it('gracefully handles corrupt sessionStorage JSON', () => {
+      const storage = createMemoryStorage();
+      storage.setItem('choredojo:deferred-commit-notices', '{broken json');
+      expect(readDeferredCommitNotices({ storage })).toEqual([]);
     });
   });
 });

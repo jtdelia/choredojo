@@ -212,8 +212,18 @@ test('kid requests: Already did it with edited pay amount, Want to do it convert
 
     const saveFromRequestBtn = prefilledDialog.getByRole('button', { name: 'Add as chore' });
     await expectMinTapTarget(saveFromRequestBtn);
+
+    const convertCommit = waitForUndoApprovalCommit(page);
     await saveFromRequestBtn.click();
     await expect(prefilledDialog).toBeHidden();
+
+    const convertToast = page
+      .getByRole('status')
+      .filter({ hasText: 'Added "Mow the lawn" as chore' });
+    await expect(convertToast).toBeVisible();
+    await expectMinTapTarget(convertToast.getByRole('button', { name: /Undo/i }));
+    await expectNoHorizontalOverflow(page);
+    await convertCommit;
 
     await expect(page.getByRole('list', { name: 'Daily chores' })).toContainText('Mow the lawn');
     await expect(page.getByRole('button', { name: 'Edit Mow the lawn' })).toBeVisible();
@@ -307,6 +317,121 @@ test('celebrations off switch suppresses celebration sheet while still updating 
     await expect(bedCard).toHaveAttribute('data-status', 'approved');
     await expect(bedCard).toContainText('Earned $0.25');
     await expect(kidDevice.page.getByRole('dialog')).toHaveCount(0);
+  } finally {
+    await kidDevice.context.close();
+  }
+});
+
+test('Add as chore 5-second undo toast cancellation leaves want request pending with zero server writes', async ({
+  browser,
+  page
+}) => {
+  await completeFirstRunSetup(page, { selectAllStarterChores: false });
+
+  const kidDevice = await linkKidDevice(browser, page, { lockedKidName: 'Riley' });
+
+  try {
+    await kidDevice.page.getByRole('button', { name: /Request/i }).click();
+    const requestDialog = kidDevice.page.getByRole('dialog', { name: 'Request a chore' });
+    await expect(requestDialog).toBeVisible();
+    await requestDialog.getByRole('radio', { name: /Want to do it/i }).click();
+    await requestDialog.getByLabel('Chore name').fill('Wash windows');
+    await requestDialog.getByLabel(/Suggested amount/i).fill('2.50');
+    await requestDialog.getByRole('button', { name: 'Send request' }).click();
+    await expect(requestDialog).toBeHidden();
+
+    await page.goto('/manage/approve');
+    const wantCard = page
+      .locator('article[data-testid^="approval-request-"]')
+      .filter({ hasText: 'Wash windows' });
+    await wantCard.getByRole('link', { name: /Add as chore/i }).click();
+    await page.waitForURL(/\/manage\/chores\?fromRequest=/);
+
+    const prefilledDialog = page.getByRole('dialog', { name: 'Add request as chore' });
+    await expect(prefilledDialog).toBeVisible();
+
+    let apiCalls = 0;
+    const trackRequest = (req: { url: () => string; method: () => string }) => {
+      if (req.url().includes('/api/approvals') && req.method() === 'POST') {
+        apiCalls += 1;
+      }
+    };
+    page.on('request', trackRequest);
+
+    try {
+      await prefilledDialog.getByRole('button', { name: 'Add as chore' }).click();
+      await expect(prefilledDialog).toBeHidden();
+
+      const undoToast = page
+        .getByRole('status')
+        .filter({ hasText: 'Added "Wash windows" as chore' });
+      await expect(undoToast).toBeVisible();
+      await expectMinTapTarget(undoToast.getByRole('button', { name: /Undo/i }));
+      await undoToast.getByRole('button', { name: /Undo/i }).click();
+
+      await expect(undoToast).toBeHidden();
+      expect(apiCalls).toBe(0);
+    } finally {
+      page.off('request', trackRequest);
+    }
+
+    await expect(page.getByText('No chores yet')).toBeVisible();
+    await page.goto('/manage/approve');
+    await expect(
+      page.locator('article[data-testid^="approval-request-"]').filter({ hasText: 'Wash windows' })
+    ).toBeVisible();
+
+    await kidDevice.page.reload();
+    await expect(kidDevice.page.getByTestId('waiting-on-parent')).toContainText('Wash windows');
+  } finally {
+    await kidDevice.context.close();
+  }
+});
+
+test('parent can toggle kid celebrations off and on from /family', async ({ browser, page }) => {
+  await completeFirstRunSetup(page, { selectAllStarterChores: false });
+
+  await createChoreViaSheet(page, {
+    name: 'Tidy desk',
+    kidNames: ['Riley'],
+    rewardPreset: '$0.50'
+  });
+
+  const kidDevice = await linkKidDevice(browser, page, { lockedKidName: 'Riley' });
+
+  try {
+    await page.goto('/family');
+    await expectNoHorizontalOverflow(page);
+
+    const parentCelebrationsSwitch = page.getByRole('switch', { name: 'Celebrations for Riley' });
+    await expectMinTapTarget(parentCelebrationsSwitch);
+    await expect(parentCelebrationsSwitch).toHaveAttribute('aria-checked', 'true');
+
+    await parentCelebrationsSwitch.click();
+    await expect(parentCelebrationsSwitch).toHaveAttribute('aria-checked', 'false');
+    await expect(page.getByText('Turned celebrations off for Riley.')).toBeVisible();
+
+    await kidDevice.page.reload();
+    await kidDevice.page.getByRole('button', { name: 'Check Tidy desk' }).click();
+    await expect(
+      kidDevice.page.getByTestId('kid-chore-card').filter({ hasText: 'Tidy desk' })
+    ).toHaveAttribute('data-status', 'pending');
+
+    await page.goto('/manage/approve');
+    const approvalCard = page
+      .locator('article[data-testid^="approval-completion-"]')
+      .filter({ hasText: 'Tidy desk' });
+    const commitPromise = waitForUndoApprovalCommit(page);
+    await approvalCard.getByRole('button', { name: /Approve \$0\.50/i }).click();
+    await commitPromise;
+
+    await kidDevice.page.reload();
+    await expect(kidDevice.page.getByTestId('tile-balance')).toContainText('$0.50');
+    await expect(kidDevice.page.getByRole('dialog')).toHaveCount(0);
+
+    await page.goto('/family');
+    await parentCelebrationsSwitch.click();
+    await expect(parentCelebrationsSwitch).toHaveAttribute('aria-checked', 'true');
   } finally {
     await kidDevice.context.close();
   }

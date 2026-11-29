@@ -33,10 +33,18 @@ describe('http-errors mapping', () => {
     expect(parentAuthErrorToHttpStatus('invalid_provider')).toBe(403);
   });
 
-  it('extracts safe error codes without leaking raw error messages', () => {
+  it('extracts allowlisted error codes/names and falls back to internal_error for unrecognized values', () => {
     const errWithSecretMsg = new TypeError('sensitive token=abc123 failed');
     expect(safeErrorCode(errWithSecretMsg)).toBe('TypeError');
     expect(safeErrorCode({ code: 'ECONNRESET', message: 'secret detail' })).toBe('ECONNRESET');
-    expect(safeErrorCode('raw secret string')).toBe('unknown');
+    expect(safeErrorCode({ code: 'DEADLINE_EXCEEDED' })).toBe('DEADLINE_EXCEEDED');
+    expect(safeErrorCode({ code: 14 })).toBe('14');
+
+    // Unrecognized custom codes or spoofed error names must never be logged verbatim
+    expect(safeErrorCode({ code: 'secret_token=xyz123' })).toBe('internal_error');
+    const customNameErr = new Error('msg');
+    customNameErr.name = 'CustomSecret=9999';
+    expect(safeErrorCode(customNameErr)).toBe('internal_error');
+    expect(safeErrorCode('raw secret string')).toBe('internal_error');
   });
 });

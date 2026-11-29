@@ -1891,6 +1891,42 @@ describe('Family service', () => {
       const persisted = await store.getMember(riley.id);
       expect(persisted?.pinFails).toBe(5);
       expect(persisted?.pinLockedUntil).not.toBeNull();
+      // And the session was NOT switched to Riley
+      const currentSession = await service.resolveSession(kidDevice.token, { touch: false });
+      expect(currentSession?.activeMemberId).toBeNull();
+    });
+
+    it('rejects a matching PIN atomically without updating session if PIN changes before commit', async () => {
+      const { service, clock, store, parentSession, riley } = await setupSampleFamily();
+      const { code } = await service.createDeviceLinkCode(parentSession);
+      const kidDevice = await service.redeemDeviceLinkCode(code);
+
+      // Simulate parent changing Riley's PIN while Riley's old PIN is being verified
+      const racingStore = {
+        ...store,
+        async getMember(memberId: string) {
+          const snapshot = await store.getMember(memberId);
+          if (memberId === riley.id) {
+            await service.updateMember(parentSession, riley.id, { pin: '9999' });
+          }
+          return snapshot;
+        }
+      };
+
+      const racingService = createFamilyService({
+        store: racingStore,
+        clock,
+        allowlistedParentEmails: ['mom@family.org'],
+        pinHashParams: FAST_TEST_PIN_PARAMS
+      });
+
+      await expect(
+        racingService.switchProfile(kidDevice.session, riley.id, '4321')
+      ).rejects.toMatchObject({ code: 'invalid_pin' });
+
+      // Session remains unswitched because PIN confirmation and session update share one transaction
+      const currentSession = await service.resolveSession(kidDevice.token, { touch: false });
+      expect(currentSession?.activeMemberId).toBeNull();
     });
 
     it('keeps newly issued kid session when post-redemption rate-limit cleanup fails transiently', async () => {

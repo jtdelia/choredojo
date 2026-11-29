@@ -334,15 +334,24 @@ export interface RateLimitConsumeResult {
   retryAfterMs: number;
 }
 
-export type ConfirmMemberPinSuccessResult =
+export interface CompletePinSwitchInput {
+  memberId: string;
+  expectedPinHash: string;
+  sessionTokenHash: string;
+  sessionPatch: UpdateSessionPatch;
+  nowIso: string;
+}
+
+export type CompletePinSwitchResult =
   | {
       ok: true;
       member: MemberRecord;
+      session: SessionRecord;
     }
   | {
       ok: false;
-      reason: 'locked' | 'pin_changed' | 'archived';
-      member: MemberRecord;
+      reason: 'locked' | 'pin_changed' | 'archived' | 'session_missing';
+      member: MemberRecord | null;
     };
 
 export interface FamilyStore {
@@ -361,11 +370,7 @@ export interface FamilyStore {
   updateMember(memberId: string, patch: UpdateMemberPatch): Promise<MemberRecord>;
   updateMemberPinLockout(memberId: string, lockout: PinLockoutState): Promise<MemberRecord>;
   recordMemberPinFailure(memberId: string, nowIso: string): Promise<MemberRecord>;
-  confirmMemberPinSuccess(
-    memberId: string,
-    expectedPinHash: string,
-    nowIso: string
-  ): Promise<ConfirmMemberPinSuccessResult>;
+  completeProfileSwitchWithPin(input: CompletePinSwitchInput): Promise<CompletePinSwitchResult>;
   archiveKid(kidId: string, archivedAt: string): Promise<MemberRecord>;
   permanentlyDeleteArchivedKid(kidId: string): Promise<void>;
 

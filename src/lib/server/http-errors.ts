@@ -7,17 +7,90 @@ function assertNever(value: never): never {
   throw new Error(`Unexpected variant: ${String(value)}`);
 }
 
+const ALLOWED_ERROR_CODES = new Set<string>([
+  // StoreErrorCode
+  'family_already_exists',
+  'family_not_found',
+  'member_not_found',
+  'member_not_kid',
+  'member_not_archived',
+  'member_email_conflict',
+  'device_link_already_exists',
+  'device_link_not_found',
+  'device_link_used',
+  'device_link_expired',
+  // Common gRPC / Firestore numeric & symbolic codes
+  '0',
+  '1',
+  '2',
+  '3',
+  '4',
+  '5',
+  '6',
+  '7',
+  '8',
+  '9',
+  '10',
+  '11',
+  '12',
+  '13',
+  '14',
+  '15',
+  '16',
+  'CANCELLED',
+  'UNKNOWN',
+  'INVALID_ARGUMENT',
+  'DEADLINE_EXCEEDED',
+  'NOT_FOUND',
+  'ALREADY_EXISTS',
+  'PERMISSION_DENIED',
+  'RESOURCE_EXHAUSTED',
+  'FAILED_PRECONDITION',
+  'ABORTED',
+  'OUT_OF_RANGE',
+  'UNIMPLEMENTED',
+  'INTERNAL',
+  'UNAVAILABLE',
+  'DATA_LOSS',
+  'UNAUTHENTICATED',
+  // Common Node network / system codes
+  'ECONNREFUSED',
+  'ECONNRESET',
+  'ETIMEDOUT',
+  'ENOTFOUND',
+  'EAI_AGAIN',
+  'EPIPE',
+  'ERR_HTTP_HEADERS_SENT'
+]);
+
+const ALLOWED_ERROR_NAMES = new Set<string>([
+  'Error',
+  'TypeError',
+  'RangeError',
+  'SyntaxError',
+  'URIError',
+  'AbortError',
+  'TimeoutError',
+  'StoreError',
+  'FamilyServiceError',
+  'FirebaseAuthError',
+  'FirebaseAppError'
+]);
+
 export function safeErrorCode(error: unknown): string {
   if (typeof error === 'object' && error !== null && 'code' in error) {
-    const code = (error as { code: unknown }).code;
-    if (typeof code === 'string' || typeof code === 'number') {
-      return String(code);
+    const rawCode = (error as { code: unknown }).code;
+    if (typeof rawCode === 'string' || typeof rawCode === 'number') {
+      const normalized = String(rawCode);
+      if (ALLOWED_ERROR_CODES.has(normalized)) {
+        return normalized;
+      }
     }
   }
-  if (error instanceof Error && error.name) {
+  if (error instanceof Error && ALLOWED_ERROR_NAMES.has(error.name)) {
     return error.name;
   }
-  return 'unknown';
+  return 'internal_error';
 }
 
 export function parentAuthErrorToHttpStatus(code: ParentAuthErrorCode | undefined): 401 | 403 {

@@ -35,7 +35,8 @@ import {
   FAMILY_DOC_PATH,
   StoreError,
   type ChoreRecord,
-  type ConfirmMemberPinSuccessResult,
+  type CompletePinSwitchInput,
+  type CompletePinSwitchResult,
   type ConsumeRateLimitInput,
   type CreateChoreInput,
   type CreateDeviceLinkInput,
@@ -65,7 +66,8 @@ import {
 export { COLLECTIONS, FAMILY_DOC_PATH, StoreError } from './types';
 export type {
   ChoreRecord,
-  ConfirmMemberPinSuccessResult,
+  CompletePinSwitchInput,
+  CompletePinSwitchResult,
   ConsumeRateLimitInput,
   CreateChoreInput,
   CreateDeviceLinkInput,
@@ -1047,23 +1049,26 @@ export function createFamilyStore(db?: Firestore): FamilyStore {
       });
     },
 
-    async confirmMemberPinSuccess(
-      memberId: string,
-      expectedPinHash: string,
-      nowIso: string
-    ): Promise<ConfirmMemberPinSuccessResult> {
+    async completeProfileSwitchWithPin(
+      input: CompletePinSwitchInput
+    ): Promise<CompletePinSwitchResult> {
       const firestore = resolveDb();
       const famRef = familyRef(firestore);
-      const memberRef = firestore.collection(COLLECTIONS.members).doc(memberId);
-      const now = new Date(nowIso);
+      const memberRef = firestore.collection(COLLECTIONS.members).doc(input.memberId);
+      const sessionRef = firestore.collection(COLLECTIONS.sessions).doc(input.sessionTokenHash);
+      const now = new Date(input.nowIso);
 
       return firestore.runTransaction(async (tx) => {
-        const [famSnap, memberSnap] = await Promise.all([tx.get(famRef), tx.get(memberRef)]);
+        const [famSnap, memberSnap, sessionSnap] = await Promise.all([
+          tx.get(famRef),
+          tx.get(memberRef),
+          tx.get(sessionRef)
+        ]);
         if (!famSnap.exists || !famSnap.data()) {
           throw new StoreError('family_not_found', 'Family has not been set up.');
         }
         if (!memberSnap.exists || !memberSnap.data()) {
-          throw new StoreError('member_not_found', `Member "${memberId}" does not exist.`);
+          throw new StoreError('member_not_found', `Member "${input.memberId}" does not exist.`);
         }
 
         const family = parseFamilyRecord(famSnap.data()!);
@@ -1082,33 +1087,63 @@ export function createFamilyStore(db?: Firestore): FamilyStore {
           return { ok: false, reason: 'locked', member: existing };
         }
 
-        if (existing.pinHash !== expectedPinHash) {
+        if (existing.pinHash !== input.expectedPinHash) {
           return { ok: false, reason: 'pin_changed', member: existing };
         }
 
-        if (
-          existing.pinFails === 0 &&
-          existing.pinLockedUntil === null &&
-          !existing.pinLockedPermanent
-        ) {
-          return { ok: true, member: existing };
+        if (!sessionSnap.exists || !sessionSnap.data()) {
+          return { ok: false, reason: 'session_missing', member: existing };
         }
 
-        const cleared = resetPinLockout();
-        const updated: MemberRecord = {
-          ...existing,
-          pinFails: cleared.pinFails,
-          pinLockedUntil: cleared.pinLockedUntil,
-          pinLockedPermanent: cleared.pinLockedPermanent
-        };
+        const existingSession = parseSessionRecord(input.sessionTokenHash, sessionSnap.data()!);
+        const updatedSession: SessionRecord = { ...existingSession };
+        if (input.sessionPatch.memberId !== undefined) {
+          updatedSession.memberId = input.sessionPatch.memberId;
+        }
+        if (input.sessionPatch.lockedKidId !== undefined) {
+          updatedSession.lockedKidId = input.sessionPatch.lockedKidId;
+        }
+        if (input.sessionPatch.activeMemberId !== undefined) {
+          updatedSession.activeMemberId = input.sessionPatch.activeMemberId;
+        }
+        if (input.sessionPatch.parentUnlockedAt !== undefined) {
+          updatedSession.parentUnlockedAt = input.sessionPatch.parentUnlockedAt;
+        }
+        if (input.sessionPatch.expiresAt !== undefined) {
+          updatedSession.expiresAt = input.sessionPatch.expiresAt;
+        }
+        if (input.sessionPatch.lastSeenAt !== undefined) {
+          updatedSession.lastSeenAt = input.sessionPatch.lastSeenAt;
+        }
+        if (input.sessionPatch.label === null) {
+          delete updatedSession.label;
+        } else if (input.sessionPatch.label !== undefined) {
+          updatedSession.label = input.sessionPatch.label;
+        }
 
-        tx.update(memberRef, {
-          pinFails: updated.pinFails,
-          pinLockedUntil: updated.pinLockedUntil,
-          pinLockedPermanent: updated.pinLockedPermanent
-        });
-        tx.update(famRef, { rev: family.rev + 1 });
-        return { ok: true, member: updated };
+        let updatedMember = existing;
+        if (
+          existing.pinFails > 0 ||
+          existing.pinLockedUntil !== null ||
+          existing.pinLockedPermanent
+        ) {
+          const cleared = resetPinLockout();
+          updatedMember = {
+            ...existing,
+            pinFails: cleared.pinFails,
+            pinLockedUntil: cleared.pinLockedUntil,
+            pinLockedPermanent: cleared.pinLockedPermanent
+          };
+          tx.update(memberRef, {
+            pinFails: updatedMember.pinFails,
+            pinLockedUntil: updatedMember.pinLockedUntil,
+            pinLockedPermanent: updatedMember.pinLockedPermanent
+          });
+          tx.update(famRef, { rev: family.rev + 1 });
+        }
+
+        tx.set(sessionRef, serializeSessionRecord(updatedSession));
+        return { ok: true, member: updatedMember, session: updatedSession };
       });
     },
 

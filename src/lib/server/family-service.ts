@@ -2065,7 +2065,10 @@ export function createFamilyService(deps: FamilyServiceDependencies): FamilyServ
 
       const getMember = requireStoreMethod(deps.store, 'getMember');
       const recordMemberPinFailure = requireStoreMethod(deps.store, 'recordMemberPinFailure');
-      const confirmMemberPinSuccess = requireStoreMethod(deps.store, 'confirmMemberPinSuccess');
+      const completeProfileSwitchWithPin = requireStoreMethod(
+        deps.store,
+        'completeProfileSwitchWithPin'
+      );
       const updateSession = requireStoreMethod(deps.store, 'updateSession');
 
       const target = await getMember(trimmedTargetId);
@@ -2092,6 +2095,19 @@ export function createFamilyService(deps: FamilyServiceDependencies): FamilyServ
           switchRejectionReason: decision.reason
         });
       }
+
+      const nowIso = now.toISOString();
+      const nextExpiresAt = computeSessionExpiry(now).toISOString();
+      const nextParentUnlockedAt =
+        storedSession.kind === 'board' && target.role === 'parent' ? nowIso : null;
+      const sessionPatch = {
+        activeMemberId: target.id,
+        parentUnlockedAt: nextParentUnlockedAt,
+        lastSeenAt: nowIso,
+        expiresAt: nextExpiresAt
+      };
+
+      let updated: SessionRecord | null;
 
       if (decision.pinRequired) {
         const currentLockoutState = {
@@ -2122,7 +2138,7 @@ export function createFamilyService(deps: FamilyServiceDependencies): FamilyServ
 
         const matched = await verifyPin(pin, target.pinHash);
         if (!matched) {
-          const updatedTarget = await recordMemberPinFailure(target.id, now.toISOString());
+          const updatedTarget = await recordMemberPinFailure(target.id, nowIso);
           const nextStatus = getPinLockoutStatus(
             {
               pinFails: updatedTarget.pinFails,
@@ -2141,22 +2157,26 @@ export function createFamilyService(deps: FamilyServiceDependencies): FamilyServ
           });
         }
 
-        const confirmed = await confirmMemberPinSuccess(
-          target.id,
-          target.pinHash,
-          now.toISOString()
-        );
-        if (!confirmed.ok) {
-          switch (confirmed.reason) {
+        const switched = await completeProfileSwitchWithPin({
+          memberId: target.id,
+          expectedPinHash: target.pinHash,
+          sessionTokenHash: storedSession.tokenHash,
+          sessionPatch,
+          nowIso
+        });
+        if (!switched.ok) {
+          switch (switched.reason) {
             case 'locked': {
-              const latestStatus = getPinLockoutStatus(
-                {
-                  pinFails: confirmed.member.pinFails,
-                  pinLockedUntil: confirmed.member.pinLockedUntil,
-                  pinLockedPermanent: confirmed.member.pinLockedPermanent
-                },
-                now
-              );
+              const latestStatus = switched.member
+                ? getPinLockoutStatus(
+                    {
+                      pinFails: switched.member.pinFails,
+                      pinLockedUntil: switched.member.pinLockedUntil,
+                      pinLockedPermanent: switched.member.pinLockedPermanent
+                    },
+                    now
+                  )
+                : ({ locked: false, attempts: 0 } as const);
               const message = latestStatus.locked
                 ? formatPinLockoutMessage(latestStatus)
                 : 'Too many wrong PIN attempts. Please try again later.';
@@ -2173,23 +2193,19 @@ export function createFamilyService(deps: FamilyServiceDependencies): FamilyServ
               throw new FamilyServiceError('forbidden', 'Archived profiles cannot be selected.', {
                 switchRejectionReason: 'archived'
               });
+            case 'session_missing':
+              throw new FamilyServiceError(
+                'unauthenticated',
+                'Session is invalid or has been revoked.'
+              );
             default:
-              return assertNever(confirmed.reason);
+              return assertNever(switched.reason);
           }
         }
+        updated = switched.session;
+      } else {
+        updated = await updateSession(storedSession.tokenHash, sessionPatch);
       }
-
-      const nowIso = now.toISOString();
-      const nextExpiresAt = computeSessionExpiry(now).toISOString();
-      const nextParentUnlockedAt =
-        storedSession.kind === 'board' && target.role === 'parent' ? nowIso : null;
-
-      const updated = await updateSession(storedSession.tokenHash, {
-        activeMemberId: target.id,
-        parentUnlockedAt: nextParentUnlockedAt,
-        lastSeenAt: nowIso,
-        expiresAt: nextExpiresAt
-      });
 
       if (!updated) {
         throw new FamilyServiceError('unauthenticated', 'Session is invalid or has been revoked.');

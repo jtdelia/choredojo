@@ -1,0 +1,7 @@
+{
+  "database": "dolt",
+  "backend": "dolt",
+  "dolt_mode": "embedded",
+  "dolt_database": "choredojo",
+  "project_id": "5a56b341-f031-446a-95bb-e51257372bcf"
+}

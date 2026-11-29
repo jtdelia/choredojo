@@ -1,0 +1,343 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22'
+          cache: 'npm'
+      - run: npm ci
+      - run: make lint
+      - name: Lint deploy script
+        run: shellcheck scripts/deploy.sh
+
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22'
+          cache: 'npm'
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+      - run: npm ci
+      - name: Get firebase-tools version
+        id: firebase-version
+        run: node -p "'version=' + require('./node_modules/firebase-tools/package.json').version" >> "$GITHUB_OUTPUT"
+      - name: Cache Firebase emulators
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/firebase/emulators
+          key: firebase-emulators-${{ runner.os }}-${{ steps.firebase-version.outputs.version }}
+          restore-keys: |
+            firebase-emulators-${{ runner.os }}-
+      - run: make test
+
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22'
+          cache: 'npm'
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+      - run: npm ci
+      - name: Get cache versions
+        id: cache-versions
+        run: |
+          node -p "'firebase=' + require('./node_modules/firebase-tools/package.json').version" >> "$GITHUB_OUTPUT"
+          node -p "'playwright=' + require('./node_modules/@playwright/test/package.json').version" >> "$GITHUB_OUTPUT"
+      - name: Cache Firebase emulators
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/firebase/emulators
+          key: firebase-emulators-${{ runner.os }}-${{ steps.cache-versions.outputs.firebase }}
+          restore-keys: |
+            firebase-emulators-${{ runner.os }}-
+      - name: Cache Playwright browsers
+        id: playwright-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ steps.cache-versions.outputs.playwright }}
+      - name: Install Playwright Chromium
+        if: steps.playwright-cache.outputs.cache-hit != 'true'
+        run: npx playwright install --with-deps chromium
+      - name: Install Playwright system dependencies
+        if: steps.playwright-cache.outputs.cache-hit == 'true'
+        run: npx playwright install-deps chromium
+      - run: npm run test:e2e
+
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22'
+          cache: 'npm'
+      - run: npm ci
+      - run: make build
+
+  docker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Build container image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: ./Dockerfile
+          platforms: linux/amd64
+          push: false
+          load: true
+          provenance: false
+          tags: choredojo:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Enforce uncompressed image size budget (< 200 MB)
+        run: |
+          SIZE_BYTES="$(docker image inspect --format '{{.Size}}' choredojo:ci)"
+          SIZE_MB="$(awk -v bytes="$SIZE_BYTES" 'BEGIN { printf "%.2f", bytes / 1000000 }')"
+          echo "Uncompressed image size: ${SIZE_BYTES} bytes (${SIZE_MB} MB)"
+          docker images choredojo:ci --format 'table {{.Repository}}:{{.Tag}}\t{{.Size}}'
+          if [ "$SIZE_BYTES" -ge 200000000 ]; then
+            echo "::error::Uncompressed image size ${SIZE_BYTES} bytes (${SIZE_MB} MB) must be strictly under 200 MB (200000000 bytes)."
+            exit 1
+          fi
+      - name: Verify unhealthy 503 when Firestore is unreachable
+        run: |
+          BODY_FILE="$(mktemp)"
+          CID="$(docker run -d --network host \
+            -e PORT=8089 \
+            -e FIRESTORE_EMULATOR_HOST=127.0.0.1:1 \
+            -e GCLOUD_PROJECT=demo-choredojo \
+            choredojo:ci)"
+          cleanup() {
+            docker rm -f "$CID" >/dev/null 2>&1 || true
+            rm -f "$BODY_FILE"
+          }
+          trap cleanup EXIT
+
+          STATUS="000"
+          for ((i = 1; i <= 30; i++)); do
+            if ! docker inspect --format '{{.State.Running}}' "$CID" 2>/dev/null | grep -qx 'true'; then
+              echo "Container exited unexpectedly:"
+              docker logs "$CID" || true
+              exit 1
+            fi
+            STATUS="$(curl -s --max-time 10 -o "$BODY_FILE" -w '%{http_code}' http://127.0.0.1:8089/healthz || true)"
+            if [ "$STATUS" != "000" ]; then
+              break
+            fi
+            sleep 0.5
+          done
+
+          BODY="$(cat "$BODY_FILE")"
+          echo "Unhealthy /healthz response: HTTP ${STATUS} ${BODY}"
+          if [ "$STATUS" != "503" ]; then
+            docker logs "$CID" || true
+            echo "::error::Expected HTTP 503 from /healthz when Firestore is unreachable, got ${STATUS}"
+            exit 1
+          fi
+          if [ "$BODY" != '{"ok":false,"error":"Firestore unavailable"}' ]; then
+            docker logs "$CID" || true
+            echo "::error::Unexpected unhealthy /healthz body: ${BODY}"
+            exit 1
+          fi
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22'
+          cache: 'npm'
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+      - run: npm ci
+      - name: Get firebase-tools version
+        id: firebase-version
+        run: node -p "'version=' + require('./node_modules/firebase-tools/package.json').version" >> "$GITHUB_OUTPUT"
+      - name: Cache Firebase emulators
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/firebase/emulators
+          key: firebase-emulators-${{ runner.os }}-${{ steps.firebase-version.outputs.version }}
+          restore-keys: |
+            firebase-emulators-${{ runner.os }}-
+      - name: Smoke test container against Firestore emulator
+        run: |
+          SMOKE_SCRIPT="$(mktemp)"
+          trap 'rm -f "$SMOKE_SCRIPT"' EXIT
+          cat <<'EOF' > "$SMOKE_SCRIPT"
+          #!/usr/bin/env bash
+          set -euo pipefail
+
+          HEALTHZ_FILE="$(mktemp)"
+          HOME_FILE="$(mktemp)"
+          CID="$(docker run -d --network host \
+            -e PORT=8088 \
+            -e FIRESTORE_EMULATOR_HOST=127.0.0.1:8080 \
+            -e GCLOUD_PROJECT=demo-choredojo \
+            choredojo:ci)"
+
+          cleanup() {
+            docker rm -f "$CID" >/dev/null 2>&1 || true
+            rm -f "$HEALTHZ_FILE" "$HOME_FILE"
+          }
+          trap cleanup EXIT
+
+          HEALTHZ_STATUS="000"
+          for ((i = 1; i <= 30; i++)); do
+            if ! docker inspect --format '{{.State.Running}}' "$CID" 2>/dev/null | grep -qx 'true'; then
+              echo "Container exited unexpectedly:"
+              docker logs "$CID" || true
+              exit 1
+            fi
+            HEALTHZ_STATUS="$(curl -s --max-time 10 -o "$HEALTHZ_FILE" -w '%{http_code}' http://127.0.0.1:8088/healthz || true)"
+            if [ "$HEALTHZ_STATUS" != "000" ]; then
+              break
+            fi
+            sleep 0.5
+          done
+
+          HEALTHZ_BODY="$(cat "$HEALTHZ_FILE")"
+          echo "Healthy /healthz response: HTTP ${HEALTHZ_STATUS} ${HEALTHZ_BODY}"
+          if [ "$HEALTHZ_STATUS" != "200" ]; then
+            docker logs "$CID" || true
+            echo "::error::Expected HTTP 200 from /healthz with Firestore emulator, got ${HEALTHZ_STATUS}"
+            exit 1
+          fi
+          if [ "$HEALTHZ_BODY" != '{"ok":true}' ]; then
+            docker logs "$CID" || true
+            echo "::error::Unexpected /healthz response body: ${HEALTHZ_BODY}"
+            exit 1
+          fi
+
+          HOME_STATUS="$(curl -sS --max-time 10 -o "$HOME_FILE" -w '%{http_code}' http://127.0.0.1:8088/)"
+          echo "Home / response: HTTP ${HOME_STATUS}"
+          if [ "$HOME_STATUS" != "200" ]; then
+            docker logs "$CID" || true
+            echo "::error::Expected HTTP 200 from /, got ${HOME_STATUS}"
+            exit 1
+          fi
+          if ! grep -Fq 'Firestore connected' "$HOME_FILE"; then
+            docker logs "$CID" || true
+            echo "::error::Expected / response body to contain 'Firestore connected'"
+            exit 1
+          fi
+          EOF
+          chmod +x "$SMOKE_SCRIPT"
+          node scripts/emulators.mjs exec "$SMOKE_SCRIPT"
+
+  workflows:
+    name: lint workflows
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker://rhysd/actionlint:1.7.12
+        with:
+          args: -color
+
+  actions:
+    name: test actions
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python3 -m unittest discover -s .github/actions/run-opencode -v
+
+  secrets:
+    name: scan for secrets
+    runs-on: ubuntu-latest
+    env:
+      GITLEAKS_VERSION: 8.30.1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install gitleaks
+        run: |
+          curl -fsSL "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" \
+            | tar -xz -C "$RUNNER_TEMP" gitleaks
+      - name: Scan commits
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [ -n "$BASE_SHA" ]; then
+            "$RUNNER_TEMP/gitleaks" git --redact --verbose --log-opts="$BASE_SHA..HEAD" .
+          else
+            "$RUNNER_TEMP/gitleaks" git --redact --verbose .
+          fi
+
+  spelling:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: crate-ci/typos@7f9d0819ca1c008ade73f4b41fa9d258d48f605b # v1.51.1
+
+  formatting:
+    name: editorconfig
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: editorconfig-checker/action-editorconfig-checker@51f63319f592f97930c73d9c46184d20bd206393 # v3.0.0
+      - run: editorconfig-checker
+
+  # The one check to mark as required in branch protection.
+  ci-success:
+    if: always()
+    needs: [lint, test, e2e, build, docker, workflows, actions, secrets, spelling, formatting]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fail if any job failed or was cancelled
+        if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
+        run: exit 1
+      - run: echo "All CI jobs passed."

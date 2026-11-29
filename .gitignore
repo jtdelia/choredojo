@@ -1,0 +1,55 @@
+# OS and editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/*
+!.vscode/extensions.json
+*.swp
+
+# Environment and secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Logs and temp files
+*.log
+tmp/
+.cache/
+
+# Firebase emulators
+firebase-debug.log
+firebase-debug.*.log
+firestore-debug.log
+ui-debug.log
+.firebase/
+
+# Common build output and dependencies
+dist/
+build/
+out/
+coverage/
+node_modules/
+__pycache__/
+.venv/
+
+# SvelteKit and Playwright
+.svelte-kit/
+.vite/
+playwright-report/
+test-results/
+blob-report/
+playwright/.cache/
+vite.config.js.timestamp-*
+vite.config.ts.timestamp-*
+
+# Local-only reference research
+research/
+
+# Beads / Dolt files (added by bd init)
+.dolt/
+*.db
+.beads-credential-key
+.beads/proxieddb/
+*.gate.lock*

@@ -1,0 +1,11 @@
+rules_version = '2';
+
+// Per ADR 0002, Cloud Firestore is accessed exclusively from the Cloud Run
+// server using the Firebase Admin SDK. Deny all direct client access.
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

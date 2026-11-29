@@ -1,0 +1,17 @@
+package-lock.json
+build/
+.svelte-kit/
+dist/
+coverage/
+playwright-report/
+test-results/
+.beads/
+.agents/
+.claude/
+.codex/
+.cursor/
+.github/
+docs/
+*.md
+*.log
+.firebase/

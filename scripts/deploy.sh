@@ -115,6 +115,8 @@ ENV_SET_APP_VERSION="${APP_VERSION+1}"
 ENV_SET_IMAGE_REPOSITORY="${IMAGE_REPOSITORY+1}"
 ENV_SET_IMAGE="${IMAGE+1}"
 ENV_SET_PARENT_EMAILS="${PARENT_EMAILS+1}"
+ENV_SET_GOOGLE_OAUTH_CLIENT_ID="${GOOGLE_OAUTH_CLIENT_ID+1}"
+ENV_SET_GOOGLE_OAUTH_CLIENT_SECRET="${GOOGLE_OAUTH_CLIENT_SECRET+1}"
 ENV_SET_TZ_DEFAULT="${TZ_DEFAULT+1}"
 ENV_SET_BILLING_ACCOUNT_ID="${BILLING_ACCOUNT_ID+1}"
 ENV_SET_MONTHLY_BUDGET_USD="${MONTHLY_BUDGET_USD+1}"
@@ -126,6 +128,8 @@ APP_VERSION="${APP_VERSION:-}"
 IMAGE_REPOSITORY="${IMAGE_REPOSITORY:-}"
 IMAGE="${IMAGE:-}"
 PARENT_EMAILS="${PARENT_EMAILS:-}"
+GOOGLE_OAUTH_CLIENT_ID="${GOOGLE_OAUTH_CLIENT_ID:-}"
+GOOGLE_OAUTH_CLIENT_SECRET="${GOOGLE_OAUTH_CLIENT_SECRET:-}"
 TZ_DEFAULT="${TZ_DEFAULT:-}"
 BILLING_ACCOUNT_ID="${BILLING_ACCOUNT_ID:-}"
 MONTHLY_BUDGET_USD="${MONTHLY_BUDGET_USD:-}"
@@ -189,6 +193,8 @@ parse_env_file() {
       IMAGE_REPOSITORY) [ -n "$ENV_SET_IMAGE_REPOSITORY" ] || IMAGE_REPOSITORY="$val" ;;
       IMAGE) [ -n "$ENV_SET_IMAGE" ] || IMAGE="$val" ;;
       PARENT_EMAILS) [ -n "$ENV_SET_PARENT_EMAILS" ] || PARENT_EMAILS="$val" ;;
+      GOOGLE_OAUTH_CLIENT_ID) [ -n "$ENV_SET_GOOGLE_OAUTH_CLIENT_ID" ] || GOOGLE_OAUTH_CLIENT_ID="$val" ;;
+      GOOGLE_OAUTH_CLIENT_SECRET) [ -n "$ENV_SET_GOOGLE_OAUTH_CLIENT_SECRET" ] || GOOGLE_OAUTH_CLIENT_SECRET="$val" ;;
       TZ_DEFAULT) [ -n "$ENV_SET_TZ_DEFAULT" ] || TZ_DEFAULT="$val" ;;
       BILLING_ACCOUNT_ID) [ -n "$ENV_SET_BILLING_ACCOUNT_ID" ] || BILLING_ACCOUNT_ID="$val" ;;
       MONTHLY_BUDGET_USD) [ -n "$ENV_SET_MONTHLY_BUDGET_USD" ] || MONTHLY_BUDGET_USD="$val" ;;
@@ -205,6 +211,8 @@ validate_config() {
   local repo_re='^[a-z0-9]+([._/-][a-z0-9]+)*$'
   local image_re='^[a-z0-9][A-Za-z0-9._:/@-]*$'
   local email_re='^[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$'
+  local oauth_client_id_re='^[A-Za-z0-9][A-Za-z0-9._-]*\.apps\.googleusercontent\.com$'
+  local oauth_secret_re='^[^[:space:][:cntrl:]]+$'
   local tz_re='^[A-Za-z0-9_/+-]+$'
   local billing_re='^[0-9A-Fa-f]{6}-[0-9A-Fa-f]{6}-[0-9A-Fa-f]{6}$'
   local budget_re='^[1-9][0-9]*$'
@@ -262,6 +270,27 @@ validate_config() {
     PARENT_EMAILS="$normalized_emails"
   fi
 
+  if [ -n "$GOOGLE_OAUTH_CLIENT_ID" ] && [ -z "$GOOGLE_OAUTH_CLIENT_SECRET" ]; then
+    die "GOOGLE_OAUTH_CLIENT_SECRET is required when GOOGLE_OAUTH_CLIENT_ID is set. Set both in ${ENV_FILE} or omit both."
+  fi
+  if [ -z "$GOOGLE_OAUTH_CLIENT_ID" ] && [ -n "$GOOGLE_OAUTH_CLIENT_SECRET" ]; then
+    die "GOOGLE_OAUTH_CLIENT_ID is required when GOOGLE_OAUTH_CLIENT_SECRET is set. Set both in ${ENV_FILE} or omit both."
+  fi
+  if [ -n "$GOOGLE_OAUTH_CLIENT_ID" ]; then
+    if [ "$GOOGLE_OAUTH_CLIENT_ID" = "your-google-oauth-client-id.apps.googleusercontent.com" ]; then
+      die "GOOGLE_OAUTH_CLIENT_ID is still set to the example placeholder. Set your real Web OAuth client ID in ${ENV_FILE}."
+    fi
+    if [[ ! "$GOOGLE_OAUTH_CLIENT_ID" =~ $oauth_client_id_re ]]; then
+      die "Invalid GOOGLE_OAUTH_CLIENT_ID '${GOOGLE_OAUTH_CLIENT_ID}': must be a Google Web OAuth client ID ending in .apps.googleusercontent.com."
+    fi
+    if [ "$GOOGLE_OAUTH_CLIENT_SECRET" = "your-google-oauth-client-secret" ]; then
+      die "GOOGLE_OAUTH_CLIENT_SECRET is still set to the example placeholder. Set your real Web OAuth client secret in ${ENV_FILE}."
+    fi
+    if [[ ! "$GOOGLE_OAUTH_CLIENT_SECRET" =~ $oauth_secret_re ]]; then
+      die "Invalid GOOGLE_OAUTH_CLIENT_SECRET: must not contain whitespace or control characters."
+    fi
+  fi
+
   if [[ ! "$TZ_DEFAULT" =~ $tz_re ]]; then
     die "Invalid TZ_DEFAULT '${TZ_DEFAULT}': must be a non-empty IANA time zone name without whitespace."
   fi
@@ -288,6 +317,7 @@ MONTHLY_BUDGET_USD="${MONTHLY_BUDGET_USD:-5}"
 validate_config
 
 ARTIFACT_REPO="${SERVICE_NAME}-ghcr"
+FIREBASE_WEB_APP_NAME="${SERVICE_NAME}-web"
 RUNTIME_SA_ID="${SERVICE_NAME}-runtime"
 RUNTIME_SA_EMAIL="${RUNTIME_SA_ID}@${GCP_PROJECT_ID}.iam.gserviceaccount.com"
 BUDGET_DISPLAY_NAME="${SERVICE_NAME} monthly budget"
@@ -298,13 +328,62 @@ else
   CONTAINER_IMAGE="${GCP_REGION}-docker.pkg.dev/${GCP_PROJECT_ID}/${ARTIFACT_REPO}/${IMAGE_REPOSITORY}:${APP_VERSION}"
 fi
 
-# Use ':' as the gcloud --set-env-vars delimiter because PARENT_EMAILS contains
-# commas and '@' characters, whereas validated values never contain ':'.
-CLOUD_RUN_ENV_VARS="^:^NODE_ENV=production:GOOGLE_CLOUD_PROJECT=${GCP_PROJECT_ID}:PARENT_EMAILS=${PARENT_EMAILS}:TZ_DEFAULT=${TZ_DEFAULT}"
+ITK_HTTP_STATUS=""
+ITK_BODY_FILE=""
+CURL_AUTH_CFG=""
+
+init_identitytoolkit_auth() {
+  local access_token
+  access_token="$(gcloud auth print-access-token)"
+  if [ -z "$access_token" ]; then
+    die "Could not obtain Google Cloud access token via 'gcloud auth print-access-token'."
+  fi
+  CURL_AUTH_CFG="$(mktemp)"
+  chmod 600 "$CURL_AUTH_CFG"
+  TEMP_FILES+=("$CURL_AUTH_CFG")
+  printf 'header = "Authorization: Bearer %s"\nheader = "X-Goog-User-Project: %s"\n' \
+    "$access_token" "$GCP_PROJECT_ID" > "$CURL_AUTH_CFG"
+
+  ITK_BODY_FILE="$(mktemp)"
+  chmod 600 "$ITK_BODY_FILE"
+  TEMP_FILES+=("$ITK_BODY_FILE")
+}
+
+identitytoolkit_request() {
+  local method="$1"
+  local url="$2"
+  local payload_file="${3:-}"
+  local curl_args=(-sS -K "$CURL_AUTH_CFG" -X "$method" -o "$ITK_BODY_FILE" -w '%{http_code}')
+
+  if [ -n "$payload_file" ]; then
+    curl_args+=(-H 'Content-Type: application/json' --data-binary "@${payload_file}")
+  fi
+
+  ITK_HTTP_STATUS="$(curl "${curl_args[@]}" "$url")"
+}
+
+extract_api_error() {
+  local body_file="$1"
+  node -e '
+    const fs = require("node:fs");
+    const raw = fs.readFileSync(process.argv[1], "utf8").trim();
+    try {
+      const parsed = JSON.parse(raw);
+      const msg = parsed && parsed.error && typeof parsed.error.message === "string"
+        ? parsed.error.message
+        : "unexpected API error";
+      process.stdout.write(msg);
+    } catch {
+      process.stdout.write("unexpected non-JSON API response");
+    }
+  ' "$body_file"
+}
 
 if [ "$DRY_RUN" != "1" ]; then
   command -v gcloud >/dev/null 2>&1 || die "gcloud CLI is required. Install it from https://cloud.google.com/sdk/docs/install"
-  command -v npx >/dev/null 2>&1 || die "npx (Node.js) is required to deploy firestore.rules via Firebase CLI."
+  command -v npx >/dev/null 2>&1 || die "npx (Node.js) is required to manage Firebase resources."
+  command -v node >/dev/null 2>&1 || die "node (Node.js) is required by scripts/deploy.sh."
+  command -v curl >/dev/null 2>&1 || die "curl is required to configure Identity Platform."
   if [ ! -x "${REPO_ROOT}/node_modules/.bin/firebase" ] && ! command -v firebase >/dev/null 2>&1; then
     die "Firebase CLI not found. Run 'npm ci' (or install firebase-tools globally) first."
   fi
@@ -324,20 +403,22 @@ if [ "$DRY_RUN" = "1" ]; then
 fi
 
 # 1. Enable required Google Cloud APIs.
-step "1/7 Enabling required Google Cloud APIs"
+step "1/8 Enabling required Google Cloud APIs"
 run_cmd gcloud services enable \
   serviceusage.googleapis.com \
   artifactregistry.googleapis.com \
   billingbudgets.googleapis.com \
   cloudresourcemanager.googleapis.com \
+  firebase.googleapis.com \
   firebaserules.googleapis.com \
   firestore.googleapis.com \
   iam.googleapis.com \
+  identitytoolkit.googleapis.com \
   run.googleapis.com \
   "--project=${GCP_PROJECT_ID}"
 
 # 2. Ensure Firestore Native (default) database exists with delete protection.
-step "2/7 Ensuring Firestore Native (default) database exists with delete protection"
+step "2/8 Ensuring Firestore Native (default) database exists with delete protection"
 if [ "$DRY_RUN" = "1" ]; then
   run_cmd gcloud firestore databases create \
     "--database=(default)" \
@@ -370,12 +451,128 @@ else
   fi
 fi
 
-# 3. Deploy deny-all Firestore security rules.
-step "3/7 Deploying deny-all firestore.rules"
-run_cmd npx firebase deploy --only firestore:rules --project "$GCP_PROJECT_ID" --non-interactive
+# 3. Ensure Firebase is enabled on the project, deploy firestore.rules, and fetch web SDK config.
+step "3/8 Ensuring Firebase project, firestore.rules, and Firebase web app ${FIREBASE_WEB_APP_NAME}"
+PUBLIC_FIREBASE_API_KEY=""
+PUBLIC_FIREBASE_AUTH_DOMAIN=""
+PUBLIC_FIREBASE_PROJECT_ID=""
+PUBLIC_FIREBASE_APP_ID=""
+
+if [ "$DRY_RUN" = "1" ]; then
+  run_cmd npx firebase projects:addfirebase "$GCP_PROJECT_ID" --non-interactive
+  run_cmd npx firebase deploy --only firestore:rules --project "$GCP_PROJECT_ID" --non-interactive
+  run_cmd npx firebase apps:create WEB "$FIREBASE_WEB_APP_NAME" --project "$GCP_PROJECT_ID" --json --non-interactive
+  run_cmd npx firebase apps:sdkconfig WEB "<firebase-app-id>" --project "$GCP_PROJECT_ID" --json
+  PUBLIC_FIREBASE_API_KEY="<firebase-api-key>"
+  PUBLIC_FIREBASE_AUTH_DOMAIN="${GCP_PROJECT_ID}.firebaseapp.com"
+  PUBLIC_FIREBASE_PROJECT_ID="${GCP_PROJECT_ID}"
+  PUBLIC_FIREBASE_APP_ID="<firebase-app-id>"
+else
+  projects_json="$(npx firebase projects:list --json)"
+  has_firebase="$(
+    PROJECT_ID_ARG="$GCP_PROJECT_ID" \
+    node -e '
+      const fs = require("node:fs");
+      const raw = fs.readFileSync(0, "utf8").trim();
+      const parsed = raw ? JSON.parse(raw) : {};
+      const items = Array.isArray(parsed.result)
+        ? parsed.result
+        : (Array.isArray(parsed) ? parsed : []);
+      const found = items.some((p) => p && p.projectId === process.env.PROJECT_ID_ARG);
+      process.stdout.write(found ? "1" : "0");
+    ' <<< "$projects_json"
+  )"
+
+  if [ "$has_firebase" = "1" ]; then
+    printf 'Firebase is already enabled on project %s.\n' "$GCP_PROJECT_ID"
+  else
+    run_cmd npx firebase projects:addfirebase "$GCP_PROJECT_ID" --non-interactive
+  fi
+
+  run_cmd npx firebase deploy --only firestore:rules --project "$GCP_PROJECT_ID" --non-interactive
+
+  apps_json="$(npx firebase apps:list WEB --project "$GCP_PROJECT_ID" --json)"
+  web_app_id="$(
+    WEB_APP_NAME_ARG="$FIREBASE_WEB_APP_NAME" \
+    node -e '
+      const fs = require("node:fs");
+      const raw = fs.readFileSync(0, "utf8").trim();
+      const parsed = raw ? JSON.parse(raw) : {};
+      const items = Array.isArray(parsed.result)
+        ? parsed.result
+        : (Array.isArray(parsed) ? parsed : []);
+      const match = items.find(
+        (a) => a && a.displayName === process.env.WEB_APP_NAME_ARG && typeof a.appId === "string"
+      );
+      if (match) {
+        process.stdout.write(match.appId);
+      }
+    ' <<< "$apps_json"
+  )"
+
+  if [ -n "$web_app_id" ]; then
+    printf 'Firebase web app %s (%s) already exists.\n' "$FIREBASE_WEB_APP_NAME" "$web_app_id"
+  else
+    printf '+ %s\n' "$(format_cmd npx firebase apps:create WEB "$FIREBASE_WEB_APP_NAME" --project "$GCP_PROJECT_ID" --json --non-interactive)"
+    create_app_json="$(npx firebase apps:create WEB "$FIREBASE_WEB_APP_NAME" --project "$GCP_PROJECT_ID" --json --non-interactive)"
+    web_app_id="$(
+      node -e '
+        const fs = require("node:fs");
+        const raw = fs.readFileSync(0, "utf8").trim();
+        const parsed = raw ? JSON.parse(raw) : {};
+        const result = parsed.result ?? parsed;
+        if (result && typeof result.appId === "string") {
+          process.stdout.write(result.appId);
+        }
+      ' <<< "$create_app_json"
+    )"
+    if [ -z "$web_app_id" ]; then
+      die "Could not determine Firebase web app ID after creating '${FIREBASE_WEB_APP_NAME}'."
+    fi
+  fi
+
+  sdk_config_json="$(npx firebase apps:sdkconfig WEB "$web_app_id" --project "$GCP_PROJECT_ID" --json)"
+  sdk_values="$(
+    node -e '
+      const fs = require("node:fs");
+      const raw = fs.readFileSync(0, "utf8").trim();
+      const parsed = raw ? JSON.parse(raw) : {};
+      const result = parsed.result ?? parsed;
+      let cfg = result.sdkConfig;
+      if (!cfg && typeof result.fileContents === "string") {
+        cfg = JSON.parse(result.fileContents);
+      }
+      if (!cfg || typeof cfg !== "object") {
+        cfg = result;
+      }
+      for (const key of ["apiKey", "authDomain", "projectId", "appId"]) {
+        const val = typeof cfg[key] === "string" ? cfg[key].trim() : "";
+        if (!val || /[\s|]/.test(val)) {
+          process.stderr.write("Missing or invalid Firebase web SDK config field: " + key + "\n");
+          process.exit(1);
+        }
+        process.stdout.write(val + "\n");
+      }
+    ' <<< "$sdk_config_json"
+  )"
+
+  sdk_lines=()
+  while IFS= read -r line; do
+    sdk_lines+=("$line")
+  done <<< "$sdk_values"
+
+  if [ "${#sdk_lines[@]}" -ne 4 ]; then
+    die "Failed to extract Firebase web SDK config for app '${web_app_id}'."
+  fi
+
+  PUBLIC_FIREBASE_API_KEY="${sdk_lines[0]}"
+  PUBLIC_FIREBASE_AUTH_DOMAIN="${sdk_lines[1]}"
+  PUBLIC_FIREBASE_PROJECT_ID="${sdk_lines[2]}"
+  PUBLIC_FIREBASE_APP_ID="${sdk_lines[3]}"
+fi
 
 # 4. Ensure Artifact Registry Docker remote repo exists and configure active cleanup policy.
-step "4/7 Ensuring Artifact Registry remote repository ${ARTIFACT_REPO} and cleanup policy"
+step "4/8 Ensuring Artifact Registry remote repository ${ARTIFACT_REPO} and cleanup policy"
 POLICY_FILE="$(mktemp)"
 TEMP_FILES+=("$POLICY_FILE")
 cat <<'EOF' > "$POLICY_FILE"
@@ -439,7 +636,7 @@ else
 fi
 
 # 5. Ensure least-privilege runtime service account exists with roles/datastore.user.
-step "5/7 Ensuring runtime service account ${RUNTIME_SA_EMAIL}"
+step "5/8 Ensuring runtime service account ${RUNTIME_SA_EMAIL}"
 sa_created="0"
 if [ "$DRY_RUN" = "1" ]; then
   run_cmd gcloud iam service-accounts create "$RUNTIME_SA_ID" \
@@ -472,7 +669,13 @@ if [ "$DRY_RUN" != "1" ] && [ "$sa_created" = "1" ]; then
 fi
 
 # 6. Deploy Cloud Run service.
-step "6/7 Deploying Cloud Run service ${SERVICE_NAME}"
+# Use '|' as the gcloud --set-env-vars delimiter because PARENT_EMAILS contains
+# commas and PUBLIC_FIREBASE_APP_ID contains colons (e.g. 1:123:web:abc),
+# whereas validated values never contain '|'.
+# GOOGLE_OAUTH_CLIENT_SECRET is intentionally NEVER passed to Cloud Run.
+CLOUD_RUN_ENV_VARS="^|^NODE_ENV=production|GOOGLE_CLOUD_PROJECT=${GCP_PROJECT_ID}|PARENT_EMAILS=${PARENT_EMAILS}|TZ_DEFAULT=${TZ_DEFAULT}|PUBLIC_FIREBASE_API_KEY=${PUBLIC_FIREBASE_API_KEY}|PUBLIC_FIREBASE_AUTH_DOMAIN=${PUBLIC_FIREBASE_AUTH_DOMAIN}|PUBLIC_FIREBASE_PROJECT_ID=${PUBLIC_FIREBASE_PROJECT_ID}|PUBLIC_FIREBASE_APP_ID=${PUBLIC_FIREBASE_APP_ID}"
+
+step "6/8 Deploying Cloud Run service ${SERVICE_NAME}"
 run_cmd gcloud run deploy "$SERVICE_NAME" \
   "--project=${GCP_PROJECT_ID}" \
   "--region=${GCP_REGION}" \
@@ -491,8 +694,172 @@ run_cmd gcloud run deploy "$SERVICE_NAME" \
   "--set-env-vars=${CLOUD_RUN_ENV_VARS}" \
   "--quiet"
 
-# 7. Ensure optional monthly USD budget alert exists when BILLING_ACCOUNT_ID is set.
-step "7/7 Monthly USD budget alert"
+service_url=""
+if [ "$DRY_RUN" = "1" ]; then
+  run_cmd gcloud run services describe "$SERVICE_NAME" \
+    "--region=${GCP_REGION}" \
+    "--project=${GCP_PROJECT_ID}" \
+    "--format=value(status.url)"
+else
+  service_url="$(gcloud run services describe "$SERVICE_NAME" \
+    "--region=${GCP_REGION}" \
+    "--project=${GCP_PROJECT_ID}" \
+    "--format=value(status.url)")"
+  if [ -z "$service_url" ]; then
+    die "Could not resolve Cloud Run service URL for '${SERVICE_NAME}'."
+  fi
+fi
+
+# 7. Configure Identity Platform (Google sign-in provider and authorized domains).
+step "7/8 Configuring Identity Platform Google sign-in and authorized domains"
+ITK_INIT_URL="https://identitytoolkit.googleapis.com/v2/projects/${GCP_PROJECT_ID}/identityPlatform:initializeAuth"
+ITK_CONFIG_URL="https://identitytoolkit.googleapis.com/admin/v2/projects/${GCP_PROJECT_ID}/config"
+ITK_GOOGLE_IDP_COLLECTION_URL="https://identitytoolkit.googleapis.com/admin/v2/projects/${GCP_PROJECT_ID}/defaultSupportedIdpConfigs"
+ITK_GOOGLE_IDP_URL="${ITK_GOOGLE_IDP_COLLECTION_URL}/google.com"
+
+if [ "$DRY_RUN" = "1" ]; then
+  run_cmd gcloud auth print-access-token
+  printf '[dry-run] POST %s (if Identity Platform is not yet initialized)\n' "$ITK_INIT_URL"
+  if [ -n "$GOOGLE_OAUTH_CLIENT_ID" ]; then
+    printf '[dry-run] POST/PATCH %s (enabled=true, clientId=%s, clientSecret=<redacted>)\n' \
+      "$ITK_GOOGLE_IDP_URL" "$GOOGLE_OAUTH_CLIENT_ID"
+  else
+    printf 'Skipping Identity Platform Google provider configuration (GOOGLE_OAUTH_CLIENT_ID and GOOGLE_OAUTH_CLIENT_SECRET are not set).\n'
+  fi
+  printf '[dry-run] PATCH %s?updateMask=authorizedDomains (ensuring localhost, %s.firebaseapp.com, %s.web.app, <cloud-run-hostname>)\n' \
+    "$ITK_CONFIG_URL" "$GCP_PROJECT_ID" "$GCP_PROJECT_ID"
+else
+  init_identitytoolkit_auth
+
+  identitytoolkit_request GET "$ITK_CONFIG_URL"
+  if [ "$ITK_HTTP_STATUS" = "404" ]; then
+    printf '+ POST %s\n' "$ITK_INIT_URL"
+    empty_json_file="$(mktemp)"
+    chmod 600 "$empty_json_file"
+    TEMP_FILES+=("$empty_json_file")
+    printf '{}' > "$empty_json_file"
+    identitytoolkit_request POST "$ITK_INIT_URL" "$empty_json_file"
+    if [ "$ITK_HTTP_STATUS" != "200" ] && [ "$ITK_HTTP_STATUS" != "409" ]; then
+      die "Failed to initialize Identity Platform (HTTP ${ITK_HTTP_STATUS}): $(extract_api_error "$ITK_BODY_FILE")"
+    fi
+    identitytoolkit_request GET "$ITK_CONFIG_URL"
+  fi
+  if [ "$ITK_HTTP_STATUS" != "200" ]; then
+    die "Failed to read Identity Platform config (HTTP ${ITK_HTTP_STATUS}): $(extract_api_error "$ITK_BODY_FILE")"
+  fi
+
+  config_snapshot_file="$(mktemp)"
+  chmod 600 "$config_snapshot_file"
+  TEMP_FILES+=("$config_snapshot_file")
+  cp -f "$ITK_BODY_FILE" "$config_snapshot_file"
+
+  if [ -z "$GOOGLE_OAUTH_CLIENT_ID" ]; then
+    printf 'Skipping Identity Platform Google provider configuration (GOOGLE_OAUTH_CLIENT_ID and GOOGLE_OAUTH_CLIENT_SECRET are not set).\n'
+  else
+    idp_payload_file="$(mktemp)"
+    chmod 600 "$idp_payload_file"
+    TEMP_FILES+=("$idp_payload_file")
+    OAUTH_CLIENT_ID_ARG="$GOOGLE_OAUTH_CLIENT_ID" \
+    OAUTH_CLIENT_SECRET_ARG="$GOOGLE_OAUTH_CLIENT_SECRET" \
+    IDP_PAYLOAD_OUT="$idp_payload_file" \
+    node -e '
+      const fs = require("node:fs");
+      fs.writeFileSync(
+        process.env.IDP_PAYLOAD_OUT,
+        JSON.stringify({
+          enabled: true,
+          clientId: process.env.OAUTH_CLIENT_ID_ARG,
+          clientSecret: process.env.OAUTH_CLIENT_SECRET_ARG
+        })
+      );
+    '
+
+    identitytoolkit_request GET "$ITK_GOOGLE_IDP_URL"
+    if [ "$ITK_HTTP_STATUS" = "200" ]; then
+      printf '+ PATCH %s?updateMask=enabled,clientId,clientSecret (clientId=%s, clientSecret=<redacted>)\n' \
+        "$ITK_GOOGLE_IDP_URL" "$GOOGLE_OAUTH_CLIENT_ID"
+      identitytoolkit_request PATCH \
+        "${ITK_GOOGLE_IDP_URL}?updateMask=enabled,clientId,clientSecret" \
+        "$idp_payload_file"
+      if [ "$ITK_HTTP_STATUS" != "200" ]; then
+        die "Failed to update Identity Platform Google provider (HTTP ${ITK_HTTP_STATUS}): $(extract_api_error "$ITK_BODY_FILE")"
+      fi
+    elif [ "$ITK_HTTP_STATUS" = "404" ]; then
+      printf '+ POST %s?idpId=google.com (clientId=%s, clientSecret=<redacted>)\n' \
+        "$ITK_GOOGLE_IDP_COLLECTION_URL" "$GOOGLE_OAUTH_CLIENT_ID"
+      identitytoolkit_request POST \
+        "${ITK_GOOGLE_IDP_COLLECTION_URL}?idpId=google.com" \
+        "$idp_payload_file"
+      if [ "$ITK_HTTP_STATUS" != "200" ]; then
+        die "Failed to create Identity Platform Google provider (HTTP ${ITK_HTTP_STATUS}): $(extract_api_error "$ITK_BODY_FILE")"
+      fi
+    else
+      die "Failed to inspect Identity Platform Google provider (HTTP ${ITK_HTTP_STATUS}): $(extract_api_error "$ITK_BODY_FILE")"
+    fi
+  fi
+
+  service_host="$(
+    SERVICE_URL_ARG="$service_url" \
+    node -e '
+      const u = new URL(process.env.SERVICE_URL_ARG);
+      if (!u.hostname) process.exit(1);
+      process.stdout.write(u.hostname);
+    '
+  )"
+
+  domains_payload_file="$(mktemp)"
+  chmod 600 "$domains_payload_file"
+  TEMP_FILES+=("$domains_payload_file")
+
+  domains_changed="$(
+    GCP_PROJECT_ID_ARG="$GCP_PROJECT_ID" \
+    SERVICE_HOST_ARG="$service_host" \
+    DOMAINS_OUT_FILE="$domains_payload_file" \
+    node -e '
+      const fs = require("node:fs");
+      const raw = fs.readFileSync(0, "utf8").trim();
+      const cfg = raw ? JSON.parse(raw) : {};
+      const existing = Array.isArray(cfg.authorizedDomains)
+        ? cfg.authorizedDomains.filter((d) => typeof d === "string" && d.length > 0)
+        : [];
+      const required = [
+        "localhost",
+        process.env.GCP_PROJECT_ID_ARG + ".firebaseapp.com",
+        process.env.GCP_PROJECT_ID_ARG + ".web.app",
+        process.env.SERVICE_HOST_ARG
+      ];
+      const merged = [...existing];
+      let changed = false;
+      for (const domain of required) {
+        if (!merged.includes(domain)) {
+          merged.push(domain);
+          changed = true;
+        }
+      }
+      fs.writeFileSync(
+        process.env.DOMAINS_OUT_FILE,
+        JSON.stringify({ authorizedDomains: merged })
+      );
+      process.stdout.write(changed ? "1" : "0");
+    ' < "$config_snapshot_file"
+  )"
+
+  if [ "$domains_changed" = "1" ]; then
+    printf '+ PATCH %s?updateMask=authorizedDomains (ensuring %s and localhost)\n' \
+      "$ITK_CONFIG_URL" "$service_host"
+    identitytoolkit_request PATCH \
+      "${ITK_CONFIG_URL}?updateMask=authorizedDomains" \
+      "$domains_payload_file"
+    if [ "$ITK_HTTP_STATUS" != "200" ]; then
+      die "Failed to update Identity Platform authorized domains (HTTP ${ITK_HTTP_STATUS}): $(extract_api_error "$ITK_BODY_FILE")"
+    fi
+  else
+    printf 'Identity Platform authorized domains already include %s and localhost.\n' "$service_host"
+  fi
+fi
+
+# 8. Ensure optional monthly USD budget alert exists when BILLING_ACCOUNT_ID is set.
+step "8/8 Monthly USD budget alert"
 if [ -z "$BILLING_ACCOUNT_ID" ]; then
   printf 'Skipping monthly budget alert (BILLING_ACCOUNT_ID is not set).\n'
 elif [ "$DRY_RUN" = "1" ]; then
@@ -567,16 +934,13 @@ fi
 # Print deployed service URLs.
 step "Deployment complete"
 if [ "$DRY_RUN" = "1" ]; then
-  run_cmd gcloud run services describe "$SERVICE_NAME" \
-    "--region=${GCP_REGION}" \
-    "--project=${GCP_PROJECT_ID}" \
-    "--format=value(status.url)"
   printf 'Dry run succeeded. Run without --dry-run to deploy and check <service-url>/healthz.\n'
 else
-  service_url="$(gcloud run services describe "$SERVICE_NAME" \
-    "--region=${GCP_REGION}" \
-    "--project=${GCP_PROJECT_ID}" \
-    "--format=value(status.url)")"
   printf 'App URL:    %s\n' "$service_url"
   printf 'Health URL: %s/healthz\n' "$service_url"
+  if [ -n "$GOOGLE_OAUTH_CLIENT_ID" ]; then
+    printf 'OAuth redirect URIs (configure in Google Cloud Console):\n'
+    printf '  - https://%s.firebaseapp.com/__/auth/handler\n' "$GCP_PROJECT_ID"
+    printf '  - %s/__/auth/handler\n' "$service_url"
+  fi
 fi

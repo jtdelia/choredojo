@@ -16,6 +16,8 @@ const CONFIG_ENV_KEYS = [
   'IMAGE_REPOSITORY',
   'IMAGE',
   'PARENT_EMAILS',
+  'GOOGLE_OAUTH_CLIENT_ID',
+  'GOOGLE_OAUTH_CLIENT_SECRET',
   'TZ_DEFAULT',
   'BILLING_ACCOUNT_ID',
   'MONTHLY_BUDGET_USD',
@@ -82,7 +84,7 @@ afterEach(() => {
 });
 
 describe('scripts/deploy.sh --dry-run', () => {
-  it('plans all Phase 0 GCP commands with valid minimal config', () => {
+  it('plans all Phase 0 and Phase 1 GCP commands with valid minimal config', () => {
     const res = runDeploy({
       envContent: 'GCP_PROJECT_ID=my-family-dojo\n'
     });
@@ -94,9 +96,11 @@ describe('scripts/deploy.sh --dry-run', () => {
       'artifactregistry.googleapis.com',
       'billingbudgets.googleapis.com',
       'cloudresourcemanager.googleapis.com',
+      'firebase.googleapis.com',
       'firebaserules.googleapis.com',
       'firestore.googleapis.com',
       'iam.googleapis.com',
+      'identitytoolkit.googleapis.com',
       'run.googleapis.com'
     ]) {
       expect(res.stdout).toContain(api);
@@ -107,9 +111,14 @@ describe('scripts/deploy.sh --dry-run', () => {
     expect(res.stdout).toContain('--type=firestore-native');
     expect(res.stdout).toContain('--delete-protection');
 
+    expect(res.stdout).toContain('npx firebase projects:addfirebase my-family-dojo');
     expect(res.stdout).toContain(
       'npx firebase deploy --only firestore:rules --project my-family-dojo'
     );
+    expect(res.stdout).toContain(
+      'npx firebase apps:create WEB choredojo-web --project my-family-dojo'
+    );
+    expect(res.stdout).toContain('npx firebase apps:sdkconfig WEB');
 
     expect(res.stdout).toContain('gcloud artifacts repositories create choredojo-ghcr');
     expect(res.stdout).toContain('--mode=remote-repository');
@@ -147,6 +156,20 @@ describe('scripts/deploy.sh --dry-run', () => {
       '--startup-probe=httpGet.path=/healthz,httpGet.port=8080,initialDelaySeconds=0,periodSeconds=10,timeoutSeconds=5,failureThreshold=3'
     );
     expect(res.stdout).toContain('TZ_DEFAULT=UTC');
+    expect(res.stdout).toContain('PUBLIC_FIREBASE_API_KEY=<firebase-api-key>');
+    expect(res.stdout).toContain('PUBLIC_FIREBASE_AUTH_DOMAIN=my-family-dojo.firebaseapp.com');
+    expect(res.stdout).toContain('PUBLIC_FIREBASE_PROJECT_ID=my-family-dojo');
+    expect(res.stdout).toContain('PUBLIC_FIREBASE_APP_ID=<firebase-app-id>');
+
+    expect(res.stdout).toContain(
+      'https://identitytoolkit.googleapis.com/v2/projects/my-family-dojo/identityPlatform:initializeAuth'
+    );
+    expect(res.stdout).toContain('Skipping Identity Platform Google provider configuration');
+    expect(res.stdout).toContain(
+      'https://identitytoolkit.googleapis.com/admin/v2/projects/my-family-dojo/config?updateMask=authorizedDomains'
+    );
+    expect(res.stdout).toContain('localhost');
+    expect(res.stdout).toContain('<cloud-run-hostname>');
 
     expect(res.stdout).not.toContain('gcloud billing budgets create');
     expect(res.stdout).toContain('/healthz');
@@ -157,6 +180,23 @@ describe('scripts/deploy.sh --dry-run', () => {
       args: [],
       envContent: 'GCP_PROJECT_ID=my-family-dojo\n',
       extraEnv: { DRY_RUN: '1' }
+    });
+
+    expect(res.status, res.stderr).toBe(0);
+    expect(res.stdout).toContain('gcloud run deploy choredojo');
+  });
+
+  it('parses .env.example cleanly with GCP_PROJECT_ID override and documents Phase 1 auth variables', () => {
+    const envExamplePath = path.join(REPO_ROOT, '.env.example');
+    const envExample = readFileSync(envExamplePath, 'utf8');
+
+    expect(envExample).toContain('PARENT_EMAILS=');
+    expect(envExample).toContain('GOOGLE_OAUTH_CLIENT_ID=');
+    expect(envExample).toContain('GOOGLE_OAUTH_CLIENT_SECRET=');
+
+    const res = runDeploy({
+      envFilePath: envExamplePath,
+      extraEnv: { GCP_PROJECT_ID: 'my-family-dojo' }
     });
 
     expect(res.status, res.stderr).toBe(0);
@@ -178,7 +218,7 @@ describe('scripts/deploy.sh --dry-run', () => {
     expect(res.stdout).not.toContain('choredojo-ghcr/jtdelia/choredojo:v0.0.1');
   });
 
-  it('preserves comma-separated PARENT_EMAILS safely without delimiter collisions', () => {
+  it('preserves comma-separated PARENT_EMAILS and Firebase config safely without delimiter collisions', () => {
     const res = runDeploy({
       envContent: [
         'GCP_PROJECT_ID=my-family-dojo',
@@ -189,8 +229,31 @@ describe('scripts/deploy.sh --dry-run', () => {
 
     expect(res.status, res.stderr).toBe(0);
     expect(res.stdout).toContain(
-      '--set-env-vars=^:^NODE_ENV=production:GOOGLE_CLOUD_PROJECT=my-family-dojo:PARENT_EMAILS=parent1@example.com,parent2@example.com:TZ_DEFAULT=America/Los_Angeles'
+      '--set-env-vars=^|^NODE_ENV=production|GOOGLE_CLOUD_PROJECT=my-family-dojo|PARENT_EMAILS=parent1@example.com,parent2@example.com|TZ_DEFAULT=America/Los_Angeles|PUBLIC_FIREBASE_API_KEY=<firebase-api-key>|PUBLIC_FIREBASE_AUTH_DOMAIN=my-family-dojo.firebaseapp.com|PUBLIC_FIREBASE_PROJECT_ID=my-family-dojo|PUBLIC_FIREBASE_APP_ID=<firebase-app-id>'
     );
+  });
+
+  it('plans Identity Platform Google provider when OAuth creds are set and never leaks GOOGLE_OAUTH_CLIENT_SECRET', () => {
+    const fakeSecret = 'super-secret-oauth-value-do-not-leak';
+    const res = runDeploy({
+      envContent: [
+        'GCP_PROJECT_ID=my-family-dojo',
+        'PARENT_EMAILS=parent1@example.com',
+        'GOOGLE_OAUTH_CLIENT_ID=1234567890-abcdef.apps.googleusercontent.com',
+        `GOOGLE_OAUTH_CLIENT_SECRET=${fakeSecret}`
+      ].join('\n')
+    });
+
+    expect(res.status, res.stderr).toBe(0);
+    expect(res.stdout).toContain(
+      'https://identitytoolkit.googleapis.com/admin/v2/projects/my-family-dojo/defaultSupportedIdpConfigs/google.com'
+    );
+    expect(res.stdout).toContain('1234567890-abcdef.apps.googleusercontent.com');
+    expect(res.stdout).toContain('<redacted>');
+    expect(res.stdout).not.toContain(fakeSecret);
+    expect(res.stderr).not.toContain(fakeSecret);
+    expect(res.stdout).not.toContain('GOOGLE_OAUTH_CLIENT_SECRET=');
+    expect(res.stdout).not.toContain('GOOGLE_OAUTH_CLIENT_ID=');
   });
 
   it('plans monthly USD budget alert using numeric project number when BILLING_ACCOUNT_ID is set', () => {
@@ -223,17 +286,25 @@ describe('scripts/deploy.sh --dry-run', () => {
       envContent: [
         'GCP_PROJECT_ID=my-family-dojo',
         'APP_VERSION=v0.0.1',
-        'TZ_DEFAULT=America/New_York'
+        'TZ_DEFAULT=America/New_York',
+        'GOOGLE_OAUTH_CLIENT_ID=111-from-file.apps.googleusercontent.com',
+        'GOOGLE_OAUTH_CLIENT_SECRET=file-secret'
       ].join('\n'),
       extraEnv: {
         APP_VERSION: 'v0.0.2',
-        TZ_DEFAULT: 'America/Chicago'
+        TZ_DEFAULT: 'America/Chicago',
+        GOOGLE_OAUTH_CLIENT_ID: '222-from-env.apps.googleusercontent.com',
+        GOOGLE_OAUTH_CLIENT_SECRET: 'env-secret'
       }
     });
 
     expect(res.status, res.stderr).toBe(0);
     expect(res.stdout).toContain('jtdelia/choredojo:v0.0.2');
     expect(res.stdout).toContain('TZ_DEFAULT=America/Chicago');
+    expect(res.stdout).toContain('222-from-env.apps.googleusercontent.com');
+    expect(res.stdout).not.toContain('111-from-file.apps.googleusercontent.com');
+    expect(res.stdout).not.toContain('env-secret');
+    expect(res.stdout).not.toContain('file-secret');
   });
 
   it('fails when ENV_FILE does not exist', () => {
@@ -319,6 +390,52 @@ describe('scripts/deploy.sh --dry-run', () => {
       'GCP_PROJECT_ID=my-family-dojo\nMONTHLY_BUDGET_USD=5.5\n',
       /MONTHLY_BUDGET_USD/
     ],
+    [
+      'GOOGLE_OAUTH_CLIENT_ID without GOOGLE_OAUTH_CLIENT_SECRET',
+      'GCP_PROJECT_ID=my-family-dojo\nGOOGLE_OAUTH_CLIENT_ID=12345-abc.apps.googleusercontent.com\n',
+      /GOOGLE_OAUTH_CLIENT_SECRET/
+    ],
+    [
+      'GOOGLE_OAUTH_CLIENT_SECRET without GOOGLE_OAUTH_CLIENT_ID',
+      'GCP_PROJECT_ID=my-family-dojo\nGOOGLE_OAUTH_CLIENT_SECRET=test-oauth-secret-value\n',
+      /GOOGLE_OAUTH_CLIENT_ID/
+    ],
+    [
+      'placeholder GOOGLE_OAUTH_CLIENT_ID',
+      [
+        'GCP_PROJECT_ID=my-family-dojo',
+        'GOOGLE_OAUTH_CLIENT_ID=your-google-oauth-client-id.apps.googleusercontent.com',
+        'GOOGLE_OAUTH_CLIENT_SECRET=test-oauth-secret-value'
+      ].join('\n'),
+      /GOOGLE_OAUTH_CLIENT_ID/
+    ],
+    [
+      'placeholder GOOGLE_OAUTH_CLIENT_SECRET',
+      [
+        'GCP_PROJECT_ID=my-family-dojo',
+        'GOOGLE_OAUTH_CLIENT_ID=12345-abc.apps.googleusercontent.com',
+        'GOOGLE_OAUTH_CLIENT_SECRET=your-google-oauth-client-secret'
+      ].join('\n'),
+      /GOOGLE_OAUTH_CLIENT_SECRET/
+    ],
+    [
+      'invalid GOOGLE_OAUTH_CLIENT_ID format',
+      [
+        'GCP_PROJECT_ID=my-family-dojo',
+        'GOOGLE_OAUTH_CLIENT_ID=not-a-google-client-id',
+        'GOOGLE_OAUTH_CLIENT_SECRET=test-oauth-secret-value'
+      ].join('\n'),
+      /GOOGLE_OAUTH_CLIENT_ID/
+    ],
+    [
+      'whitespace in GOOGLE_OAUTH_CLIENT_SECRET',
+      [
+        'GCP_PROJECT_ID=my-family-dojo',
+        'GOOGLE_OAUTH_CLIENT_ID=12345-abc.apps.googleusercontent.com',
+        'GOOGLE_OAUTH_CLIENT_SECRET="secret with spaces"'
+      ].join('\n'),
+      /GOOGLE_OAUTH_CLIENT_SECRET/
+    ],
     ['malformed .env line', 'GCP_PROJECT_ID=my-family-dojo\nNOT_A_KEY_VALUE_LINE\n', /malformed/i]
   ])('rejects %s', (_label, envContent, errorPattern) => {
     const res = runDeploy({ envContent });
@@ -354,34 +471,130 @@ describe('scripts/deploy.sh --dry-run', () => {
     expect(maliciousUnknownWithValid.status, maliciousUnknownWithValid.stderr).toBe(0);
     expect(existsSync(marker3)).toBe(false);
   });
+});
 
-  it('scopes budget lookup/update/create by numeric project number and fails on list error', () => {
-    function runWithMockGcloud(options: { budgetsListJson?: string; failBudgetList?: boolean }) {
-      const dir = createTempDir();
-      const fakeBin = mkdtempSync(path.join(dir, 'bin-'));
-      const logFile = path.join(dir, 'gcloud.log');
-      const budgetsJsonFile = path.join(dir, 'budgets.json');
-      writeFileSync(budgetsJsonFile, options.budgetsListJson ?? '[]', 'utf8');
+interface MockCliOptions {
+  envLines?: string[];
+  budgetsListJson?: string;
+  failBudgetList?: boolean;
+  firebaseProjectsJson?: string;
+  firebaseWebAppsJson?: string;
+  firebaseCreateAppJson?: string;
+  firebaseSdkConfigJson?: string;
+  serviceUrl?: string;
+  itkConfigInitiallyMissing?: boolean;
+  itkExistingAuthorizedDomains?: string[];
+  itkGoogleIdpExists?: boolean;
+  itkGoogleIdpStatusError?: number;
+}
 
-      const envFile = path.join(dir, '.env');
-      writeFileSync(
-        envFile,
-        [
-          'GCP_PROJECT_ID=my-family-dojo',
-          'BILLING_ACCOUNT_ID=012345-6789AB-CDEF01',
-          'MONTHLY_BUDGET_USD=7'
-        ].join('\n'),
-        'utf8'
-      );
+interface CurlLogEntry {
+  method: string;
+  url: string;
+  argv: string;
+  body: string;
+}
 
-      const gcloudPath = path.join(fakeBin, 'gcloud');
-      const npxPath = path.join(fakeBin, 'npx');
+function runWithMockCli(options: MockCliOptions = {}) {
+  const dir = createTempDir();
+  const fakeBin = mkdtempSync(path.join(dir, 'bin-'));
+  const gcloudLogFile = path.join(dir, 'gcloud.log');
+  const npxLogFile = path.join(dir, 'npx.log');
+  const curlLogFile = path.join(dir, 'curl.jsonl');
+  const stateFile = path.join(dir, 'itk-initialized.flag');
+  const budgetsJsonFile = path.join(dir, 'budgets.json');
+  const projectsJsonFile = path.join(dir, 'projects.json');
+  const webAppsJsonFile = path.join(dir, 'webapps.json');
+  const createAppJsonFile = path.join(dir, 'create-app.json');
+  const sdkConfigJsonFile = path.join(dir, 'sdkconfig.json');
+  const itkConfigJsonFile = path.join(dir, 'itk-config.json');
 
-      writeFileSync(
-        gcloudPath,
-        `#!/usr/bin/env bash
+  writeFileSync(budgetsJsonFile, options.budgetsListJson ?? '[]', 'utf8');
+  writeFileSync(
+    projectsJsonFile,
+    options.firebaseProjectsJson ??
+      JSON.stringify({ status: 'success', result: [{ projectId: 'my-family-dojo' }] }),
+    'utf8'
+  );
+  writeFileSync(
+    webAppsJsonFile,
+    options.firebaseWebAppsJson ??
+      JSON.stringify({
+        status: 'success',
+        result: [
+          {
+            appId: '1:123456789012:web:abcdef123456',
+            displayName: 'choredojo-web',
+            platform: 'WEB'
+          }
+        ]
+      }),
+    'utf8'
+  );
+  writeFileSync(
+    createAppJsonFile,
+    options.firebaseCreateAppJson ??
+      JSON.stringify({
+        status: 'success',
+        result: {
+          appId: '1:123456789012:web:abcdef123456',
+          displayName: 'choredojo-web',
+          platform: 'WEB'
+        }
+      }),
+    'utf8'
+  );
+  writeFileSync(
+    sdkConfigJsonFile,
+    options.firebaseSdkConfigJson ??
+      JSON.stringify({
+        status: 'success',
+        result: {
+          fileName: 'firebase-js-config.json',
+          sdkConfig: {
+            apiKey: 'test-firebase-api-key',
+            authDomain: 'my-family-dojo.firebaseapp.com',
+            projectId: 'my-family-dojo',
+            appId: '1:123456789012:web:abcdef123456'
+          }
+        }
+      }),
+    'utf8'
+  );
+  writeFileSync(
+    itkConfigJsonFile,
+    JSON.stringify({
+      authorizedDomains: options.itkExistingAuthorizedDomains ?? [
+        'localhost',
+        'my-family-dojo.firebaseapp.com',
+        'my-family-dojo.web.app'
+      ]
+    }),
+    'utf8'
+  );
+
+  const envFile = path.join(dir, '.env');
+  writeFileSync(
+    envFile,
+    (options.envLines ?? ['GCP_PROJECT_ID=my-family-dojo']).join('\n') + '\n',
+    'utf8'
+  );
+
+  const serviceUrl = options.serviceUrl ?? 'https://choredojo-abc.a.run.app';
+
+  const gcloudPath = path.join(fakeBin, 'gcloud');
+  const npxPath = path.join(fakeBin, 'npx');
+  const curlPath = path.join(fakeBin, 'curl');
+
+  writeFileSync(
+    gcloudPath,
+    `#!/usr/bin/env bash
 set -euo pipefail
-printf '%s\\n' "$*" >> "${logFile}"
+printf '%s\\n' "$*" >> "${gcloudLogFile}"
+if [[ "$*" == "auth print-access-token" ]]; then
+  printf 'fake-access-token\\n'
+  exit 0
+fi
 if [[ "$*" == "projects describe my-family-dojo --format=value(projectNumber)" ]]; then
   printf '123456789012\\n'
   exit 0
@@ -395,28 +608,147 @@ if [[ "$*" == *"billing budgets list"* ]]; then
   exit 0
 fi
 if [[ "$*" == *"run services describe"* ]]; then
-  printf 'https://choredojo-abc.a.run.app\\n'
+  printf '%s\\n' "${serviceUrl}"
   exit 0
 fi
 exit 0
 `,
-        'utf8'
-      );
-      chmodSync(gcloudPath, 0o755);
+    'utf8'
+  );
+  chmodSync(gcloudPath, 0o755);
 
-      writeFileSync(npxPath, '#!/usr/bin/env bash\nexit 0\n', 'utf8');
-      chmodSync(npxPath, 0o755);
+  writeFileSync(
+    npxPath,
+    `#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\\n' "$*" >> "${npxLogFile}"
+if [[ "$*" == *"projects:list"* ]]; then
+  cat "${projectsJsonFile}"
+  exit 0
+fi
+if [[ "$*" == *"apps:list"* ]]; then
+  cat "${webAppsJsonFile}"
+  exit 0
+fi
+if [[ "$*" == *"apps:create"* ]]; then
+  cat "${createAppJsonFile}"
+  exit 0
+fi
+if [[ "$*" == *"apps:sdkconfig"* ]]; then
+  cat "${sdkConfigJsonFile}"
+  exit 0
+fi
+exit 0
+`,
+    'utf8'
+  );
+  chmodSync(npxPath, 0o755);
 
-      const res = runDeploy({
-        args: ['--env-file', envFile],
-        extraEnv: {
-          PATH: `${fakeBin}${path.delimiter}${process.env.PATH ?? ''}`
-        }
-      });
+  writeFileSync(
+    curlPath,
+    `#!/usr/bin/env node
+const fs = require("node:fs");
+const args = process.argv.slice(2);
+let method = "GET";
+let outFile = "";
+let body = "";
+let url = "";
+for (let i = 0; i < args.length; i++) {
+  const a = args[i];
+  if (a === "-X") {
+    method = args[++i];
+  } else if (a === "-o") {
+    outFile = args[++i];
+  } else if (a === "--data-binary") {
+    const val = args[++i];
+    body = val.startsWith("@") ? fs.readFileSync(val.slice(1), "utf8") : val;
+  } else if (a === "-K" || a === "-H" || a === "-w") {
+    i++;
+  } else if (a.startsWith("http://") || a.startsWith("https://")) {
+    url = a;
+  }
+}
 
-      const logged = existsSync(logFile) ? readFileSync(logFile, 'utf8') : '';
-      return { res, logged };
+fs.appendFileSync(
+  ${JSON.stringify(curlLogFile)},
+  JSON.stringify({ method, url, argv: args.join(" "), body }) + "\\n"
+);
+
+const stateFile = ${JSON.stringify(stateFile)};
+const configMissingInitially = ${options.itkConfigInitiallyMissing ? 'true' : 'false'};
+const idpExists = ${options.itkGoogleIdpExists ? 'true' : 'false'};
+const idpStatusError = ${options.itkGoogleIdpStatusError ?? 0};
+
+let status = 200;
+let resp = "{}";
+
+if (url.includes("identityPlatform:initializeAuth") && method === "POST") {
+  fs.writeFileSync(stateFile, "1", "utf8");
+  status = 200;
+  resp = "{}";
+} else if (url.includes("/config") && method === "GET") {
+  if (configMissingInitially && !fs.existsSync(stateFile)) {
+    status = 404;
+    resp = JSON.stringify({ error: { message: "CONFIGURATION_NOT_FOUND" } });
+  } else {
+    status = 200;
+    resp = fs.readFileSync(${JSON.stringify(itkConfigJsonFile)}, "utf8");
+  }
+} else if (url.includes("/config") && method === "PATCH") {
+  status = 200;
+  resp = body || "{}";
+} else if (url.includes("/defaultSupportedIdpConfigs/google.com") && method === "GET") {
+  if (idpStatusError) {
+    status = idpStatusError;
+    resp = JSON.stringify({ error: { message: "Permission denied on Identity Platform" } });
+  } else if (idpExists) {
+    status = 200;
+    resp = JSON.stringify({ name: "projects/my-family-dojo/defaultSupportedIdpConfigs/google.com", enabled: true });
+  } else {
+    status = 404;
+    resp = JSON.stringify({ error: { message: "IDP_NOT_FOUND" } });
+  }
+} else if (url.includes("/defaultSupportedIdpConfigs") && (method === "POST" || method === "PATCH")) {
+  status = 200;
+  resp = body || "{}";
+}
+
+if (outFile) {
+  fs.writeFileSync(outFile, resp, "utf8");
+}
+process.stdout.write(String(status));
+`,
+    'utf8'
+  );
+  chmodSync(curlPath, 0o755);
+
+  const res = runDeploy({
+    args: ['--env-file', envFile],
+    extraEnv: {
+      PATH: `${fakeBin}${path.delimiter}${process.env.PATH ?? ''}`
     }
+  });
+
+  const gcloudLog = existsSync(gcloudLogFile) ? readFileSync(gcloudLogFile, 'utf8') : '';
+  const npxLog = existsSync(npxLogFile) ? readFileSync(npxLogFile, 'utf8') : '';
+  const curlLog: CurlLogEntry[] = existsSync(curlLogFile)
+    ? readFileSync(curlLogFile, 'utf8')
+        .trim()
+        .split('\n')
+        .filter(Boolean)
+        .map((line) => JSON.parse(line) as CurlLogEntry)
+    : [];
+
+  return { res, gcloudLog, npxLog, curlLog };
+}
+
+describe('scripts/deploy.sh live execution with mocked CLIs', () => {
+  it('scopes budget lookup/update/create by numeric project number and fails on list error', () => {
+    const budgetEnv = [
+      'GCP_PROJECT_ID=my-family-dojo',
+      'BILLING_ACCOUNT_ID=012345-6789AB-CDEF01',
+      'MONTHLY_BUDGET_USD=7'
+    ];
 
     // 1. Another project has the same display name -> must NOT overwrite it; must create with numeric project filter.
     const otherProjectBudget = JSON.stringify([
@@ -426,10 +758,13 @@ exit 0
         budgetFilter: { projects: ['projects/999999999999'] }
       }
     ]);
-    const created = runWithMockGcloud({ budgetsListJson: otherProjectBudget });
+    const created = runWithMockCli({
+      envLines: budgetEnv,
+      budgetsListJson: otherProjectBudget
+    });
     expect(created.res.status, created.res.stderr).toBe(0);
-    expect(created.logged).not.toContain('billing budgets update');
-    expect(created.logged).toContain(
+    expect(created.gcloudLog).not.toContain('billing budgets update');
+    expect(created.gcloudLog).toContain(
       'billing budgets create --billing-account=012345-6789AB-CDEF01 --display-name=choredojo monthly budget --budget-amount=7USD --calendar-period=month --filter-projects=projects/123456789012'
     );
 
@@ -446,17 +781,209 @@ exit 0
         budgetFilter: { projects: ['projects/123456789012'] }
       }
     ]);
-    const updated = runWithMockGcloud({ budgetsListJson: sameProjectBudget });
+    const updated = runWithMockCli({
+      envLines: budgetEnv,
+      budgetsListJson: sameProjectBudget
+    });
     expect(updated.res.status, updated.res.stderr).toBe(0);
-    expect(updated.logged).not.toContain('billing budgets create');
-    expect(updated.logged).toContain(
+    expect(updated.gcloudLog).not.toContain('billing budgets create');
+    expect(updated.gcloudLog).toContain(
       'billing budgets update billingAccounts/012345-6789AB-CDEF01/budgets/mine-id --billing-account=012345-6789AB-CDEF01 --budget-amount=7USD --calendar-period=month --filter-projects=projects/123456789012 --quiet'
     );
 
     // 3. Budget list failure -> aborts non-zero and never creates a duplicate budget.
-    const failed = runWithMockGcloud({ failBudgetList: true });
+    const failed = runWithMockCli({
+      envLines: budgetEnv,
+      failBudgetList: true
+    });
     expect(failed.res.status).not.toBe(0);
-    expect(failed.logged).not.toContain('billing budgets create');
-    expect(failed.logged).not.toContain('billing budgets update');
+    expect(failed.gcloudLog).not.toContain('billing budgets create');
+    expect(failed.gcloudLog).not.toContain('billing budgets update');
+  });
+
+  it('provisions Firebase, web app, Identity Platform Google provider, and authorized domains on a fresh project without leaking OAuth secret', () => {
+    const fakeSecret = 'super-secret-oauth-client-value';
+    const run = runWithMockCli({
+      envLines: [
+        'GCP_PROJECT_ID=my-family-dojo',
+        'TZ_DEFAULT=America/Los_Angeles',
+        'PARENT_EMAILS=parent1@example.com,parent2@example.com',
+        'GOOGLE_OAUTH_CLIENT_ID=1234567890-abcdef.apps.googleusercontent.com',
+        `GOOGLE_OAUTH_CLIENT_SECRET=${fakeSecret}`
+      ],
+      firebaseProjectsJson: JSON.stringify({ status: 'success', result: [] }),
+      firebaseWebAppsJson: JSON.stringify({ status: 'success', result: [] }),
+      itkConfigInitiallyMissing: true,
+      itkExistingAuthorizedDomains: ['localhost', 'my-family-dojo.firebaseapp.com'],
+      itkGoogleIdpExists: false,
+      serviceUrl: 'https://choredojo-xyz123-uw.a.run.app'
+    });
+
+    expect(run.res.status, run.res.stderr).toBe(0);
+
+    // Firebase project and web app created on fresh project.
+    expect(run.npxLog).toContain('firebase projects:addfirebase my-family-dojo --non-interactive');
+    expect(run.npxLog).toContain(
+      'firebase deploy --only firestore:rules --project my-family-dojo --non-interactive'
+    );
+    expect(run.npxLog).toContain(
+      'firebase apps:create WEB choredojo-web --project my-family-dojo --json --non-interactive'
+    );
+    expect(run.npxLog).toContain(
+      'firebase apps:sdkconfig WEB 1:123456789012:web:abcdef123456 --project my-family-dojo --json'
+    );
+
+    // Cloud Run receives PUBLIC_FIREBASE_* env vars (including colons in appId) and NEVER the OAuth secret.
+    expect(run.gcloudLog).toContain(
+      '--set-env-vars=^|^NODE_ENV=production|GOOGLE_CLOUD_PROJECT=my-family-dojo|PARENT_EMAILS=parent1@example.com,parent2@example.com|TZ_DEFAULT=America/Los_Angeles|PUBLIC_FIREBASE_API_KEY=test-firebase-api-key|PUBLIC_FIREBASE_AUTH_DOMAIN=my-family-dojo.firebaseapp.com|PUBLIC_FIREBASE_PROJECT_ID=my-family-dojo|PUBLIC_FIREBASE_APP_ID=1:123456789012:web:abcdef123456'
+    );
+    expect(run.gcloudLog).not.toContain('GOOGLE_OAUTH_CLIENT_SECRET');
+    expect(run.gcloudLog).not.toContain(fakeSecret);
+    expect(run.npxLog).not.toContain(fakeSecret);
+    expect(run.res.stdout).not.toContain(fakeSecret);
+    expect(run.res.stderr).not.toContain(fakeSecret);
+
+    // Secret must never be passed directly in curl argv (only inside temp payload file).
+    for (const entry of run.curlLog) {
+      expect(entry.argv).not.toContain(fakeSecret);
+      expect(entry.argv).not.toContain('fake-access-token');
+    }
+
+    // Identity Platform initialized, Google IDP created via POST, and authorizedDomains patched.
+    const initCall = run.curlLog.find(
+      (c) => c.method === 'POST' && c.url.includes('identityPlatform:initializeAuth')
+    );
+    expect(initCall).toBeDefined();
+
+    const createIdpCall = run.curlLog.find(
+      (c) => c.method === 'POST' && c.url.includes('/defaultSupportedIdpConfigs?idpId=google.com')
+    );
+    expect(createIdpCall).toBeDefined();
+    expect(JSON.parse(createIdpCall!.body)).toEqual({
+      enabled: true,
+      clientId: '1234567890-abcdef.apps.googleusercontent.com',
+      clientSecret: fakeSecret
+    });
+
+    const patchDomainsCall = run.curlLog.find(
+      (c) => c.method === 'PATCH' && c.url.includes('/config?updateMask=authorizedDomains')
+    );
+    expect(patchDomainsCall).toBeDefined();
+    expect(JSON.parse(patchDomainsCall!.body)).toEqual({
+      authorizedDomains: [
+        'localhost',
+        'my-family-dojo.firebaseapp.com',
+        'my-family-dojo.web.app',
+        'choredojo-xyz123-uw.a.run.app'
+      ]
+    });
+
+    expect(run.res.stdout).toContain('https://my-family-dojo.firebaseapp.com/__/auth/handler');
+    expect(run.res.stdout).toContain('https://choredojo-xyz123-uw.a.run.app/__/auth/handler');
+  });
+
+  it('updates idempotently when Firebase, web app, Google IDP, and authorized domains already exist (preserving custom domains)', () => {
+    const fakeSecret = 'rotated-secret-value';
+
+    // Run 1: existing custom domain present, run.app hostname not yet added -> preserves custom domain & patches Google IDP.
+    const withCustomDomain = runWithMockCli({
+      envLines: [
+        'GCP_PROJECT_ID=my-family-dojo',
+        'GOOGLE_OAUTH_CLIENT_ID=1234567890-abcdef.apps.googleusercontent.com',
+        `GOOGLE_OAUTH_CLIENT_SECRET=${fakeSecret}`
+      ],
+      itkConfigInitiallyMissing: false,
+      itkExistingAuthorizedDomains: [
+        'localhost',
+        'my-family-dojo.firebaseapp.com',
+        'my-family-dojo.web.app',
+        'chores.example.com'
+      ],
+      itkGoogleIdpExists: true,
+      serviceUrl: 'https://choredojo-abc.a.run.app'
+    });
+
+    expect(withCustomDomain.res.status, withCustomDomain.res.stderr).toBe(0);
+    expect(withCustomDomain.npxLog).not.toContain('projects:addfirebase');
+    expect(withCustomDomain.npxLog).not.toContain('apps:create');
+    expect(
+      withCustomDomain.curlLog.some((c) => c.url.includes('identityPlatform:initializeAuth'))
+    ).toBe(false);
+
+    const patchIdpCall = withCustomDomain.curlLog.find(
+      (c) =>
+        c.method === 'PATCH' &&
+        c.url.includes(
+          '/defaultSupportedIdpConfigs/google.com?updateMask=enabled,clientId,clientSecret'
+        )
+    );
+    expect(patchIdpCall).toBeDefined();
+    expect(JSON.parse(patchIdpCall!.body)).toEqual({
+      enabled: true,
+      clientId: '1234567890-abcdef.apps.googleusercontent.com',
+      clientSecret: fakeSecret
+    });
+
+    const patchDomainsCall = withCustomDomain.curlLog.find(
+      (c) => c.method === 'PATCH' && c.url.includes('/config?updateMask=authorizedDomains')
+    );
+    expect(patchDomainsCall).toBeDefined();
+    expect(JSON.parse(patchDomainsCall!.body)).toEqual({
+      authorizedDomains: [
+        'localhost',
+        'my-family-dojo.firebaseapp.com',
+        'my-family-dojo.web.app',
+        'chores.example.com',
+        'choredojo-abc.a.run.app'
+      ]
+    });
+
+    // Run 2: all required domains already present -> skips redundant authorizedDomains PATCH.
+    const alreadySynced = runWithMockCli({
+      envLines: ['GCP_PROJECT_ID=my-family-dojo'],
+      itkConfigInitiallyMissing: false,
+      itkExistingAuthorizedDomains: [
+        'localhost',
+        'my-family-dojo.firebaseapp.com',
+        'my-family-dojo.web.app',
+        'choredojo-abc.a.run.app'
+      ],
+      serviceUrl: 'https://choredojo-abc.a.run.app'
+    });
+
+    expect(alreadySynced.res.status, alreadySynced.res.stderr).toBe(0);
+    expect(alreadySynced.curlLog.some((c) => c.url.includes('/defaultSupportedIdpConfigs'))).toBe(
+      false
+    );
+    expect(
+      alreadySynced.curlLog.some((c) => c.method === 'PATCH' && c.url.includes('authorizedDomains'))
+    ).toBe(false);
+  });
+
+  it('aborts cleanly on Identity Platform or Firebase SDK config errors without leaking secrets', () => {
+    const fakeSecret = 'never-print-this-secret';
+
+    const itkError = runWithMockCli({
+      envLines: [
+        'GCP_PROJECT_ID=my-family-dojo',
+        'GOOGLE_OAUTH_CLIENT_ID=1234567890-abcdef.apps.googleusercontent.com',
+        `GOOGLE_OAUTH_CLIENT_SECRET=${fakeSecret}`
+      ],
+      itkGoogleIdpStatusError: 403
+    });
+    expect(itkError.res.status).not.toBe(0);
+    expect(itkError.res.stderr).toContain('HTTP 403');
+    expect(itkError.res.stderr).not.toContain(fakeSecret);
+    expect(itkError.res.stdout).not.toContain(fakeSecret);
+
+    const badSdkConfig = runWithMockCli({
+      envLines: ['GCP_PROJECT_ID=my-family-dojo'],
+      firebaseSdkConfigJson: JSON.stringify({
+        status: 'success',
+        result: { sdkConfig: { projectId: 'my-family-dojo' } }
+      })
+    });
+    expect(badSdkConfig.res.status).not.toBe(0);
+    expect(badSdkConfig.res.stderr).toMatch(/apiKey/);
   });
 });

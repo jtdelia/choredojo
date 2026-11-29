@@ -76,7 +76,7 @@ describe('GET /healthz', () => {
   });
 
   it('returns 503 with a safe error payload and no-store when Firestore is unreachable', async () => {
-    const failingStore: FamilyStore = {
+    const failingStore: Pick<FamilyStore, 'getFamily'> = {
       async getFamily() {
         throw new Error('14 UNAVAILABLE: secret-internal-host:8080 connection refused');
       }

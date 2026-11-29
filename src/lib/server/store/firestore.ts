@@ -1,4 +1,5 @@
 import { deleteApp, getApps, initializeApp, type App } from 'firebase-admin/app';
+import { getAuth, type Auth } from 'firebase-admin/auth';
 import { getFirestore, type Firestore } from 'firebase-admin/firestore';
 
 const RUNTIME_ADMIN_APP_NAME = 'choredojo-runtime';
@@ -17,6 +18,10 @@ function getRuntimeAdminApp(env: NodeJS.ProcessEnv = process.env): App {
 
 export function getRuntimeFirestore(env: NodeJS.ProcessEnv = process.env): Firestore {
   return getFirestore(getRuntimeAdminApp(env));
+}
+
+export function getRuntimeAuth(env: NodeJS.ProcessEnv = process.env): Auth {
+  return getAuth(getRuntimeAdminApp(env));
 }
 
 export async function disposeRuntimeAdminApp(): Promise<void> {

@@ -59,6 +59,7 @@ describe('http-errors mapping', () => {
       'completion_already_claimed',
       'completion_not_owner',
       'completion_not_pending',
+      'completion_stale',
       'request_not_found',
       'request_not_owner',
       'request_not_pending',

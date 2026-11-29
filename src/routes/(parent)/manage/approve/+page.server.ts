@@ -1,7 +1,9 @@
 import { error as httpError, fail, redirect } from '@sveltejs/kit';
 import {
+  parseApprovalCompletionTargets,
   parseDollarInputToCents,
-  type ApprovalActionName
+  type ApprovalActionName,
+  type ApprovalCompletionTarget
 } from '$lib/components/approvals/approvals-helpers';
 import { FamilyServiceError, getFamilyService } from '$lib/server/family-service';
 import { familyServiceErrorToHttpStatus, safeErrorCode } from '$lib/server/http-errors';
@@ -10,6 +12,11 @@ import type { Actions, PageServerLoad } from './$types';
 function readStringField(formData: FormData, key: string): string {
   const value = formData.get(key);
   return typeof value === 'string' ? value : '';
+}
+
+function readOptionalTrimmedField(formData: FormData, key: string): string | undefined {
+  const value = readStringField(formData, key).trim();
+  return value.length > 0 ? value : undefined;
 }
 
 function handleActionError(
@@ -59,10 +66,15 @@ export const actions: Actions = {
   approveCompletion: async ({ request, locals }) => {
     const formData = await request.formData();
     const completionId = readStringField(formData, 'completionId').trim();
+    const expectedSubmittedAt = readOptionalTrimmedField(formData, 'expectedSubmittedAt');
+    const expectedKidId = readOptionalTrimmedField(formData, 'expectedKidId');
     const familyService = locals.familyService ?? getFamilyService();
 
     try {
-      const result = await familyService.approveCompletion(locals.session, completionId);
+      const result = await familyService.approveCompletion(locals.session, completionId, {
+        expectedSubmittedAt,
+        expectedKidId
+      });
       return {
         action: 'approveCompletion' as const,
         success: true as const,
@@ -78,13 +90,19 @@ export const actions: Actions = {
     const formData = await request.formData();
     const completionId = readStringField(formData, 'completionId').trim();
     const reason = readStringField(formData, 'reason').trim();
+    const expectedSubmittedAt = readOptionalTrimmedField(formData, 'expectedSubmittedAt');
+    const expectedKidId = readOptionalTrimmedField(formData, 'expectedKidId');
     const familyService = locals.familyService ?? getFamilyService();
 
     try {
       const updated = await familyService.sendBackCompletion(
         locals.session,
         completionId,
-        reason.length > 0 ? reason : undefined
+        reason.length > 0 ? reason : undefined,
+        {
+          expectedSubmittedAt,
+          expectedKidId
+        }
       );
       return {
         action: 'sendBackCompletion' as const,
@@ -100,11 +118,37 @@ export const actions: Actions = {
   approveAllCompletions: async ({ request, locals }) => {
     const formData = await request.formData();
     const kidFilter = readStringField(formData, 'kidFilter').trim();
+    const targetsJson = readOptionalTrimmedField(formData, 'targetsJson');
+    let targets: ApprovalCompletionTarget[] | undefined;
+
+    if (targetsJson !== undefined) {
+      let decoded: unknown;
+      try {
+        decoded = JSON.parse(targetsJson);
+      } catch {
+        return fail(400, {
+          action: 'approveAllCompletions' as const,
+          success: false as const,
+          error: 'Invalid approval targets payload.'
+        });
+      }
+      const parsedTargets = parseApprovalCompletionTargets(decoded);
+      if (!parsedTargets.ok) {
+        return fail(400, {
+          action: 'approveAllCompletions' as const,
+          success: false as const,
+          error: parsedTargets.error
+        });
+      }
+      targets = parsedTargets.targets;
+    }
+
     const familyService = locals.familyService ?? getFamilyService();
 
     try {
       const result = await familyService.approveAllCompletions(locals.session, {
-        kidFilter: kidFilter.length > 0 ? kidFilter : undefined
+        kidFilter: kidFilter.length > 0 ? kidFilter : undefined,
+        targets
       });
       return {
         action: 'approveAllCompletions' as const,

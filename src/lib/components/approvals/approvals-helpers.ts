@@ -1,13 +1,48 @@
+import {
+  validateChoreCreateInput,
+  type ParsedChoreCreateInput
+} from '$lib/components/chores/chore-form-helpers';
+
 export const COMPLETION_SEND_BACK_REASON_MAX_LENGTH = 160;
 export const DID_REQUEST_AMOUNT_MIN_CENTS = 1;
 export const DID_REQUEST_AMOUNT_MAX_CENTS = 10_000;
 
+export const DEFERRED_COMMIT_NOTICES_KEY = 'choredojo:deferred-commit-notices';
+export const DEFERRED_COMMIT_NOTICE_EVENT = 'choredojo:deferred-commit-notice';
+const MAX_DEFERRED_COMMIT_NOTICES = 10;
+
+export interface ApprovalCompletionTarget {
+  completionId: string;
+  expectedSubmittedAt: string;
+  expectedKidId: string;
+}
+
 export type ApprovalApiPayload =
-  | { action: 'approveCompletion'; completionId: string }
-  | { action: 'sendBackCompletion'; completionId: string; reason?: string }
-  | { action: 'approveAllCompletions'; kidFilter?: string }
+  | {
+      action: 'approveCompletion';
+      completionId: string;
+      expectedSubmittedAt?: string;
+      expectedKidId?: string;
+    }
+  | {
+      action: 'sendBackCompletion';
+      completionId: string;
+      reason?: string;
+      expectedSubmittedAt?: string;
+      expectedKidId?: string;
+    }
+  | {
+      action: 'approveAllCompletions';
+      kidFilter?: string;
+      targets?: ApprovalCompletionTarget[];
+    }
   | { action: 'approveDidRequest'; requestId: string; amountCents?: number }
-  | { action: 'rejectRequest'; requestId: string };
+  | { action: 'rejectRequest'; requestId: string }
+  | {
+      action: 'convertWantRequestToChore';
+      requestId: string;
+      chore: ParsedChoreCreateInput;
+    };
 
 export type ApprovalActionName = ApprovalApiPayload['action'];
 
@@ -19,6 +54,26 @@ export type ParseDollarInputResult = { ok: true; cents: number } | { ok: false; 
 export type CommitApprovalActionResult =
   | { ok: true; status: number; data: Record<string, unknown> }
   | { ok: false; status: number; error: string; code?: string };
+
+export interface DeferredCommitNotice {
+  id: string;
+  actionLabel: string;
+  error: string;
+  retryHref: string;
+  createdAt: number;
+}
+
+export interface DeferredNoticeStorageLike {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+  removeItem(key: string): void;
+}
+
+export interface DeferredNoticeOptions {
+  storage?: DeferredNoticeStorageLike | null;
+  eventTarget?: Pick<EventTarget, 'dispatchEvent'> | null;
+  now?: () => number;
+}
 
 const DOLLAR_INPUT_PATTERN = /^(?:\d+(?:\.\d{1,2})?|\.\d{1,2})$/;
 const LOCAL_DAY_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/;
@@ -39,7 +94,8 @@ function isApprovalActionName(value: string): value is ApprovalActionName {
     value === 'sendBackCompletion' ||
     value === 'approveAllCompletions' ||
     value === 'approveDidRequest' ||
-    value === 'rejectRequest'
+    value === 'rejectRequest' ||
+    value === 'convertWantRequestToChore'
   );
 }
 
@@ -50,6 +106,47 @@ function readRequiredId(record: Record<string, unknown>, field: string): string 
   }
   const trimmed = raw.trim();
   return trimmed.length > 0 ? trimmed : null;
+}
+
+function readOptionalNonEmptyString(
+  record: Record<string, unknown>,
+  field: string,
+  label: string
+): { ok: true; value: string | undefined } | { ok: false; error: string } {
+  const raw = record[field];
+  if (raw === undefined) {
+    return { ok: true, value: undefined };
+  }
+  if (typeof raw !== 'string' || raw.trim().length === 0) {
+    return { ok: false, error: `${label} must be a non-empty string.` };
+  }
+  return { ok: true, value: raw.trim() };
+}
+
+export function parseApprovalCompletionTargets(
+  raw: unknown
+): { ok: true; targets: ApprovalCompletionTarget[] } | { ok: false; error: string } {
+  if (!Array.isArray(raw)) {
+    return { ok: false, error: 'Approval targets must be an array.' };
+  }
+  const targets: ApprovalCompletionTarget[] = [];
+  for (const entry of raw) {
+    if (typeof entry !== 'object' || entry === null) {
+      return { ok: false, error: 'Each approval target must be an object.' };
+    }
+    const item = entry as Record<string, unknown>;
+    const completionId = readRequiredId(item, 'completionId');
+    const expectedSubmittedAt = readRequiredId(item, 'expectedSubmittedAt');
+    const expectedKidId = readRequiredId(item, 'expectedKidId');
+    if (!completionId || !expectedSubmittedAt || !expectedKidId) {
+      return {
+        ok: false,
+        error: 'Each approval target requires completionId, expectedSubmittedAt, and expectedKidId.'
+      };
+    }
+    targets.push({ completionId, expectedSubmittedAt, expectedKidId });
+  }
+  return { ok: true, targets };
 }
 
 export function parseDollarInputToCents(raw: string): ParseDollarInputResult {
@@ -129,7 +226,29 @@ export function parseApprovalApiPayload(body: unknown): ParseApprovalApiPayloadR
       if (!completionId) {
         return { ok: false, error: 'Completion ID is required.' };
       }
-      return { ok: true, payload: { action: 'approveCompletion', completionId } };
+      const expectedSubmittedAt = readOptionalNonEmptyString(
+        record,
+        'expectedSubmittedAt',
+        'Expected submitted timestamp'
+      );
+      if (!expectedSubmittedAt.ok) {
+        return expectedSubmittedAt;
+      }
+      const expectedKidId = readOptionalNonEmptyString(record, 'expectedKidId', 'Expected kid ID');
+      if (!expectedKidId.ok) {
+        return expectedKidId;
+      }
+      const payload: Extract<ApprovalApiPayload, { action: 'approveCompletion' }> = {
+        action: 'approveCompletion',
+        completionId
+      };
+      if (expectedSubmittedAt.value !== undefined) {
+        payload.expectedSubmittedAt = expectedSubmittedAt.value;
+      }
+      if (expectedKidId.value !== undefined) {
+        payload.expectedKidId = expectedKidId.value;
+      }
+      return { ok: true, payload };
     }
 
     case 'sendBackCompletion': {
@@ -147,13 +266,32 @@ export function parseApprovalApiPayload(body: unknown): ParseApprovalApiPayloadR
           error: `Send-back reason must be ${COMPLETION_SEND_BACK_REASON_MAX_LENGTH} characters or fewer.`
         };
       }
-      return {
-        ok: true,
-        payload:
-          trimmedReason.length > 0
-            ? { action: 'sendBackCompletion', completionId, reason: trimmedReason }
-            : { action: 'sendBackCompletion', completionId }
+      const expectedSubmittedAt = readOptionalNonEmptyString(
+        record,
+        'expectedSubmittedAt',
+        'Expected submitted timestamp'
+      );
+      if (!expectedSubmittedAt.ok) {
+        return expectedSubmittedAt;
+      }
+      const expectedKidId = readOptionalNonEmptyString(record, 'expectedKidId', 'Expected kid ID');
+      if (!expectedKidId.ok) {
+        return expectedKidId;
+      }
+      const payload: Extract<ApprovalApiPayload, { action: 'sendBackCompletion' }> = {
+        action: 'sendBackCompletion',
+        completionId
       };
+      if (trimmedReason.length > 0) {
+        payload.reason = trimmedReason;
+      }
+      if (expectedSubmittedAt.value !== undefined) {
+        payload.expectedSubmittedAt = expectedSubmittedAt.value;
+      }
+      if (expectedKidId.value !== undefined) {
+        payload.expectedKidId = expectedKidId.value;
+      }
+      return { ok: true, payload };
     }
 
     case 'approveAllCompletions': {
@@ -165,13 +303,20 @@ export function parseApprovalApiPayload(body: unknown): ParseApprovalApiPayloadR
         return { ok: false, error: 'Kid filter must be a string.' };
       }
       const trimmedFilter = typeof record.kidFilter === 'string' ? record.kidFilter.trim() : '';
-      return {
-        ok: true,
-        payload:
-          trimmedFilter.length > 0 && trimmedFilter.toLowerCase() !== 'all'
-            ? { action: 'approveAllCompletions', kidFilter: trimmedFilter }
-            : { action: 'approveAllCompletions' }
+      const payload: Extract<ApprovalApiPayload, { action: 'approveAllCompletions' }> = {
+        action: 'approveAllCompletions'
       };
+      if (trimmedFilter.length > 0 && trimmedFilter.toLowerCase() !== 'all') {
+        payload.kidFilter = trimmedFilter;
+      }
+      if (record.targets !== undefined) {
+        const parsedTargets = parseApprovalCompletionTargets(record.targets);
+        if (!parsedTargets.ok) {
+          return parsedTargets;
+        }
+        payload.targets = parsedTargets.targets;
+      }
+      return { ok: true, payload };
     }
 
     case 'approveDidRequest': {
@@ -206,6 +351,28 @@ export function parseApprovalApiPayload(body: unknown): ParseApprovalApiPayloadR
         return { ok: false, error: 'Request ID is required.' };
       }
       return { ok: true, payload: { action: 'rejectRequest', requestId } };
+    }
+
+    case 'convertWantRequestToChore': {
+      const requestId = readRequiredId(record, 'requestId');
+      if (!requestId) {
+        return { ok: false, error: 'Request ID is required.' };
+      }
+      if (typeof record.chore !== 'object' || record.chore === null) {
+        return { ok: false, error: 'Chore details are required.' };
+      }
+      const validated = validateChoreCreateInput(record.chore as ParsedChoreCreateInput);
+      if (!validated.ok) {
+        return validated;
+      }
+      return {
+        ok: true,
+        payload: {
+          action: 'convertWantRequestToChore',
+          requestId,
+          chore: validated.input
+        }
+      };
     }
 
     default:
@@ -256,4 +423,141 @@ export async function commitApprovalAction(
       error: 'Network error while saving approval action.'
     };
   }
+}
+
+function resolveNoticeStorage(
+  storage?: DeferredNoticeStorageLike | null
+): DeferredNoticeStorageLike | null {
+  if (storage !== undefined) {
+    return storage;
+  }
+  if (typeof window === 'undefined') {
+    return null;
+  }
+  try {
+    return window.sessionStorage;
+  } catch {
+    return null;
+  }
+}
+
+function notifyDeferredNoticesChanged(
+  eventTarget?: Pick<EventTarget, 'dispatchEvent'> | null
+): void {
+  const target =
+    eventTarget !== undefined ? eventTarget : typeof window !== 'undefined' ? window : null;
+  if (!target || typeof CustomEvent === 'undefined') {
+    return;
+  }
+  try {
+    target.dispatchEvent(new CustomEvent(DEFERRED_COMMIT_NOTICE_EVENT));
+  } catch {
+    // Ignore environments without full CustomEvent support
+  }
+}
+
+function isValidDeferredNotice(value: unknown): value is DeferredCommitNotice {
+  if (typeof value !== 'object' || value === null) {
+    return false;
+  }
+  const record = value as Record<string, unknown>;
+  return (
+    typeof record.id === 'string' &&
+    record.id.length > 0 &&
+    typeof record.actionLabel === 'string' &&
+    record.actionLabel.length > 0 &&
+    typeof record.error === 'string' &&
+    record.error.length > 0 &&
+    typeof record.retryHref === 'string' &&
+    record.retryHref.startsWith('/') &&
+    typeof record.createdAt === 'number' &&
+    Number.isFinite(record.createdAt)
+  );
+}
+
+export function readDeferredCommitNotices(
+  options: Pick<DeferredNoticeOptions, 'storage'> = {}
+): DeferredCommitNotice[] {
+  const storage = resolveNoticeStorage(options.storage);
+  if (!storage) {
+    return [];
+  }
+  try {
+    const raw = storage.getItem(DEFERRED_COMMIT_NOTICES_KEY);
+    if (!raw) {
+      return [];
+    }
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) {
+      return [];
+    }
+    return parsed.filter(isValidDeferredNotice);
+  } catch {
+    return [];
+  }
+}
+
+function writeDeferredCommitNotices(
+  notices: readonly DeferredCommitNotice[],
+  options: Pick<DeferredNoticeOptions, 'storage' | 'eventTarget'> = {}
+): void {
+  const storage = resolveNoticeStorage(options.storage);
+  if (storage) {
+    try {
+      if (notices.length === 0) {
+        storage.removeItem(DEFERRED_COMMIT_NOTICES_KEY);
+      } else {
+        storage.setItem(DEFERRED_COMMIT_NOTICES_KEY, JSON.stringify(notices));
+      }
+    } catch {
+      // Ignore storage quota / privacy mode errors
+    }
+  }
+  notifyDeferredNoticesChanged(options.eventTarget);
+}
+
+let noticeSequence = 0;
+
+export function recordDeferredCommitNotice(
+  input: {
+    actionLabel: string;
+    error: string;
+    retryHref?: string;
+  },
+  options: DeferredNoticeOptions = {}
+): DeferredCommitNotice {
+  const now = options.now ?? (() => Date.now());
+  const createdAt = now();
+  const retryHref =
+    typeof input.retryHref === 'string' && input.retryHref.startsWith('/')
+      ? input.retryHref
+      : '/manage/approve';
+  const notice: DeferredCommitNotice = {
+    id: `notice-${createdAt}-${++noticeSequence}`,
+    actionLabel: input.actionLabel.trim() || 'Approval action',
+    error: input.error.trim() || 'Unable to save action. Please retry.',
+    retryHref,
+    createdAt
+  };
+
+  const existing = readDeferredCommitNotices(options);
+  const next = [...existing, notice].slice(-MAX_DEFERRED_COMMIT_NOTICES);
+  writeDeferredCommitNotices(next, options);
+  return notice;
+}
+
+export function dismissDeferredCommitNotice(
+  id: string,
+  options: Pick<DeferredNoticeOptions, 'storage' | 'eventTarget'> = {}
+): DeferredCommitNotice[] {
+  const existing = readDeferredCommitNotices(options);
+  const next = existing.filter((item) => item.id !== id);
+  writeDeferredCommitNotices(next, options);
+  return next;
+}
+
+export function clearDeferredCommitNotices(
+  options: Pick<DeferredNoticeOptions, 'storage' | 'eventTarget'> = {}
+): void {
+  writeDeferredCommitNotices([], options);
 }

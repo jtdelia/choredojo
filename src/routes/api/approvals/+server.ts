@@ -3,7 +3,12 @@ import {
   parseApprovalApiPayload,
   type ApprovalApiPayload
 } from '$lib/components/approvals/approvals-helpers';
-import { FamilyServiceError, getFamilyService } from '$lib/server/family-service';
+import { parseLocalDay, type LocalDay } from '$lib/server/domain';
+import {
+  FamilyServiceError,
+  getFamilyService,
+  type ChoreFormInput
+} from '$lib/server/family-service';
 import { familyServiceErrorToHttpStatus, safeErrorCode } from '$lib/server/http-errors';
 import type { RequestHandler } from './$types';
 
@@ -13,6 +18,20 @@ const NO_STORE_HEADERS = {
 
 function assertNever(value: never): never {
   throw new Error(`Unexpected variant: ${String(value)}`);
+}
+
+function parseOptionalLocalDay(
+  raw: string | undefined,
+  label: string
+): { ok: true; value: LocalDay | undefined } | { ok: false; error: string } {
+  if (raw === undefined) {
+    return { ok: true, value: undefined };
+  }
+  try {
+    return { ok: true, value: parseLocalDay(raw) };
+  } catch {
+    return { ok: false, error: `${label} must be a valid calendar date (YYYY-MM-DD).` };
+  }
 }
 
 export const POST: RequestHandler = async ({ request, locals }) => {
@@ -51,7 +70,10 @@ export const POST: RequestHandler = async ({ request, locals }) => {
   try {
     switch (payload.action) {
       case 'approveCompletion': {
-        const result = await familyService.approveCompletion(locals.session, payload.completionId);
+        const result = await familyService.approveCompletion(locals.session, payload.completionId, {
+          expectedSubmittedAt: payload.expectedSubmittedAt,
+          expectedKidId: payload.expectedKidId
+        });
         return json(
           {
             ok: true,
@@ -68,7 +90,11 @@ export const POST: RequestHandler = async ({ request, locals }) => {
         const completion = await familyService.sendBackCompletion(
           locals.session,
           payload.completionId,
-          payload.reason
+          payload.reason,
+          {
+            expectedSubmittedAt: payload.expectedSubmittedAt,
+            expectedKidId: payload.expectedKidId
+          }
         );
         return json(
           {
@@ -82,7 +108,8 @@ export const POST: RequestHandler = async ({ request, locals }) => {
 
       case 'approveAllCompletions': {
         const result = await familyService.approveAllCompletions(locals.session, {
-          kidFilter: payload.kidFilter
+          kidFilter: payload.kidFilter,
+          targets: payload.targets
         });
         return json(
           {
@@ -121,6 +148,61 @@ export const POST: RequestHandler = async ({ request, locals }) => {
             ok: true,
             action: payload.action,
             request: rejected
+          },
+          { status: 200, headers: NO_STORE_HEADERS }
+        );
+      }
+
+      case 'convertWantRequestToChore': {
+        const startsOn = parseOptionalLocalDay(payload.chore.startsOn, 'Starts on');
+        if (!startsOn.ok) {
+          return json(
+            { error: startsOn.error, code: 'validation_error' },
+            { status: 400, headers: NO_STORE_HEADERS }
+          );
+        }
+        const endsOn = parseOptionalLocalDay(payload.chore.endsOn, 'Ends on');
+        if (!endsOn.ok) {
+          return json(
+            { error: endsOn.error, code: 'validation_error' },
+            { status: 400, headers: NO_STORE_HEADERS }
+          );
+        }
+        const onceOn = parseOptionalLocalDay(payload.chore.onceOn, 'On this date');
+        if (!onceOn.ok) {
+          return json(
+            { error: onceOn.error, code: 'validation_error' },
+            { status: 400, headers: NO_STORE_HEADERS }
+          );
+        }
+
+        const choreInput: ChoreFormInput = {
+          name: payload.chore.name,
+          icon: payload.chore.icon,
+          rewardCents: payload.chore.rewardCents,
+          mode: payload.chore.mode,
+          kidIds: payload.chore.kidIds,
+          repeat: payload.chore.repeat,
+          days: payload.chore.days
+        };
+        if (startsOn.value !== undefined) choreInput.startsOn = startsOn.value;
+        if (endsOn.value !== undefined) choreInput.endsOn = endsOn.value;
+        if (onceOn.value !== undefined) choreInput.onceOn = onceOn.value;
+        if (payload.chore.penaltyCents !== undefined) {
+          choreInput.penaltyCents = payload.chore.penaltyCents;
+        }
+
+        const result = await familyService.convertWantRequestToChore(
+          locals.session,
+          payload.requestId,
+          choreInput
+        );
+        return json(
+          {
+            ok: true,
+            action: payload.action,
+            request: result.request,
+            chore: result.chore
           },
           { status: 200, headers: NO_STORE_HEADERS }
         );

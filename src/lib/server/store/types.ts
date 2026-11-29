@@ -55,6 +55,7 @@ export type StoreErrorCode =
   | 'completion_already_claimed'
   | 'completion_not_owner'
   | 'completion_not_pending'
+  | 'completion_stale'
   | 'request_not_found'
   | 'request_not_owner'
   | 'request_not_pending'
@@ -419,6 +420,8 @@ export interface SendBackCompletionInput {
   decidedBy: string;
   decidedAt: string;
   reason?: string;
+  expectedSubmittedAt?: string;
+  expectedKidId?: string;
 }
 
 export interface ApproveCompletionInput {
@@ -426,6 +429,8 @@ export interface ApproveCompletionInput {
   decidedBy: string;
   decidedAt: string;
   celebrationId?: string;
+  expectedSubmittedAt?: string;
+  expectedKidId?: string;
 }
 
 export interface ApproveCompletionResult {

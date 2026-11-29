@@ -8,6 +8,7 @@ import {
   parseChoreCreateFormData,
   parseChoreUpdateFormData,
   parseDollarAmountToCents,
+  validateChoreCreateInput,
   WEEKDAY_OPTIONS,
   type ParentChoreItemClientView
 } from './chore-form-helpers';
@@ -287,6 +288,111 @@ describe('chore-form-helpers', () => {
           ]
         })
       ).toBe('Starting Jun 16, 2026: First to finish · Riley, Sam');
+    });
+  });
+
+  describe('validateChoreCreateInput', () => {
+    it('accepts valid repeating and one-time chores and rejects domain violations', () => {
+      expect(
+        validateChoreCreateInput({
+          name: '  Mow the lawn  ',
+          icon: 'plant',
+          rewardCents: 500,
+          mode: 'race',
+          kidIds: ['k1', 'k2', 'k1'],
+          repeat: 'custom',
+          days: [5, 1],
+          startsOn: '2026-06-01',
+          endsOn: '2026-06-30'
+        })
+      ).toEqual({
+        ok: true,
+        input: {
+          name: 'Mow the lawn',
+          icon: 'plant',
+          rewardCents: 500,
+          mode: 'race',
+          kidIds: ['k1', 'k2'],
+          repeat: 'custom',
+          days: [1, 5],
+          startsOn: '2026-06-01',
+          endsOn: '2026-06-30'
+        }
+      });
+
+      expect(
+        validateChoreCreateInput({
+          name: 'Clean garage',
+          icon: '🧹',
+          rewardCents: 300,
+          mode: 'each',
+          kidIds: ['k1'],
+          repeat: 'once',
+          days: [],
+          onceOn: '2026-06-20',
+          penaltyCents: 100
+        }).ok
+      ).toBe(true);
+
+      // Missing name, missing kids, race with 1 kid, custom with 0 days, inverted bounds, invalid calendar date
+      expect(
+        validateChoreCreateInput({
+          name: '   ',
+          icon: 'plant',
+          rewardCents: 100,
+          mode: 'each',
+          kidIds: ['k1'],
+          repeat: 'daily',
+          days: []
+        }).ok
+      ).toBe(false);
+      expect(
+        validateChoreCreateInput({
+          name: 'Race solo',
+          icon: 'plant',
+          rewardCents: 100,
+          mode: 'race',
+          kidIds: ['k1'],
+          repeat: 'daily',
+          days: []
+        }).ok
+      ).toBe(false);
+      expect(
+        validateChoreCreateInput({
+          name: 'Custom none',
+          icon: 'plant',
+          rewardCents: 100,
+          mode: 'each',
+          kidIds: ['k1'],
+          repeat: 'custom',
+          days: []
+        }).ok
+      ).toBe(false);
+      expect(
+        validateChoreCreateInput({
+          name: 'Bad bounds',
+          icon: 'plant',
+          rewardCents: 100,
+          mode: 'each',
+          kidIds: ['k1'],
+          repeat: 'daily',
+          days: [],
+          startsOn: '2026-06-20',
+          endsOn: '2026-06-10'
+        }).ok
+      ).toBe(false);
+      expect(
+        validateChoreCreateInput({
+          name: 'Invalid date',
+          icon: 'plant',
+          rewardCents: 100,
+          mode: 'each',
+          kidIds: ['k1'],
+          repeat: 'once',
+          days: [],
+          onceOn: '2026-02-30'
+        }).ok
+      ).toBe(false);
     });
   });
 });

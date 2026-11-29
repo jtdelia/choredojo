@@ -1,5 +1,6 @@
 import type { AccentColorId } from '$lib/appearance';
 import { formatUsdCents } from '$lib/components/ui';
+import { isValidIcon } from '$lib/icons';
 
 export type ClientChoreMode = 'each' | 'race';
 export type ClientChoreRepeat = 'daily' | 'weekdays' | 'weekends' | 'custom' | 'once';
@@ -351,6 +352,195 @@ function parseSharedChoreFields(
         fields.penaltyCents = parsedPenalty.cents;
       }
       return { ok: true, fields };
+    }
+    default:
+      return assertNever(repeat);
+  }
+}
+
+function isValidLocalDayString(raw: string): boolean {
+  const match = LOCAL_DAY_PATTERN.exec(raw);
+  if (!match) {
+    return false;
+  }
+  const year = Number.parseInt(match[1], 10);
+  const month = Number.parseInt(match[2], 10);
+  const day = Number.parseInt(match[3], 10);
+  const candidate = new Date(Date.UTC(year, month - 1, day));
+  return (
+    candidate.getUTCFullYear() === year &&
+    candidate.getUTCMonth() === month - 1 &&
+    candidate.getUTCDate() === day
+  );
+}
+
+export function validateChoreCreateInput(
+  input: ParsedChoreCreateInput
+): { ok: true; input: ParsedChoreCreateInput } | { ok: false; error: string } {
+  const name = typeof input.name === 'string' ? input.name.trim() : '';
+  if (name.length === 0) {
+    return { ok: false, error: 'Chore name is required.' };
+  }
+  if (name.length > CHORE_NAME_MAX_LENGTH) {
+    return {
+      ok: false,
+      error: `Chore name must be ${CHORE_NAME_MAX_LENGTH} characters or fewer.`
+    };
+  }
+
+  const icon = typeof input.icon === 'string' ? input.icon.trim() : '';
+  if (!isValidIcon(icon)) {
+    return { ok: false, error: 'Icon must be a curated icon ID or a single emoji.' };
+  }
+
+  if (
+    typeof input.rewardCents !== 'number' ||
+    !Number.isSafeInteger(input.rewardCents) ||
+    input.rewardCents < CHORE_REWARD_MIN_CENTS ||
+    input.rewardCents > CHORE_REWARD_MAX_CENTS
+  ) {
+    return {
+      ok: false,
+      error: `Reward must be between ${formatUsdCents(CHORE_REWARD_MIN_CENTS)} and ${formatUsdCents(CHORE_REWARD_MAX_CENTS)}.`
+    };
+  }
+
+  if (!Array.isArray(input.kidIds) || input.kidIds.length === 0) {
+    return { ok: false, error: 'At least one kid must be assigned.' };
+  }
+  const seenKids = new Set<string>();
+  const kidIds: string[] = [];
+  for (const rawKidId of input.kidIds) {
+    if (typeof rawKidId !== 'string' || rawKidId.trim().length === 0) {
+      return { ok: false, error: 'Assigned kid IDs must be non-empty strings.' };
+    }
+    const kidId = rawKidId.trim();
+    if (!seenKids.has(kidId)) {
+      seenKids.add(kidId);
+      kidIds.push(kidId);
+    }
+  }
+  if (kidIds.length === 0) {
+    return { ok: false, error: 'At least one kid must be assigned.' };
+  }
+
+  const parsedMode = parseMode(input.mode);
+  if (!parsedMode.ok) {
+    return parsedMode;
+  }
+  if (parsedMode.mode === 'race' && kidIds.length < 2) {
+    return { ok: false, error: 'First to finish mode requires at least 2 kids.' };
+  }
+
+  const parsedRepeat = parseRepeat(input.repeat);
+  if (!parsedRepeat.ok) {
+    return parsedRepeat;
+  }
+  const repeat = parsedRepeat.repeat;
+
+  const uniqueDays = new Set<ClientWeekday>();
+  if (Array.isArray(input.days)) {
+    for (const day of input.days) {
+      if (typeof day !== 'number' || !Number.isInteger(day) || day < 0 || day > 6) {
+        return { ok: false, error: 'Selected days must be valid weekdays.' };
+      }
+      uniqueDays.add(day as ClientWeekday);
+    }
+  }
+  const normalizedDays = Array.from(uniqueDays).sort((a, b) => a - b);
+
+  switch (repeat) {
+    case 'daily':
+    case 'weekdays':
+    case 'weekends':
+    case 'custom': {
+      if (input.onceOn !== undefined) {
+        return { ok: false, error: 'One-time date is only allowed for one-time chores.' };
+      }
+      if (input.penaltyCents !== undefined) {
+        return { ok: false, error: 'Missed penalty is only allowed for one-time chores.' };
+      }
+      if (repeat === 'custom' && normalizedDays.length === 0) {
+        return { ok: false, error: 'Custom repeating chores must include at least one weekday.' };
+      }
+
+      const startsOn =
+        typeof input.startsOn === 'string' && input.startsOn.trim().length > 0
+          ? input.startsOn.trim()
+          : undefined;
+      const endsOn =
+        typeof input.endsOn === 'string' && input.endsOn.trim().length > 0
+          ? input.endsOn.trim()
+          : undefined;
+      if (startsOn !== undefined && !isValidLocalDayString(startsOn)) {
+        return { ok: false, error: 'Starts on must be a valid calendar date (YYYY-MM-DD).' };
+      }
+      if (endsOn !== undefined && !isValidLocalDayString(endsOn)) {
+        return { ok: false, error: 'Ends on must be a valid calendar date (YYYY-MM-DD).' };
+      }
+      if (startsOn !== undefined && endsOn !== undefined && startsOn > endsOn) {
+        return { ok: false, error: 'Start date must be on or before end date.' };
+      }
+
+      const validated: ParsedChoreCreateInput = {
+        name,
+        icon,
+        rewardCents: input.rewardCents,
+        mode: parsedMode.mode,
+        kidIds,
+        repeat,
+        days: repeat === 'custom' ? normalizedDays : []
+      };
+      if (startsOn !== undefined) {
+        validated.startsOn = startsOn;
+      }
+      if (endsOn !== undefined) {
+        validated.endsOn = endsOn;
+      }
+      return { ok: true, input: validated };
+    }
+    case 'once': {
+      if (input.startsOn !== undefined || input.endsOn !== undefined) {
+        return { ok: false, error: 'Start and end dates are only allowed for repeating chores.' };
+      }
+      const onceOn = typeof input.onceOn === 'string' ? input.onceOn.trim() : '';
+      if (onceOn.length === 0) {
+        return { ok: false, error: 'One-time chores require a date.' };
+      }
+      if (!isValidLocalDayString(onceOn)) {
+        return { ok: false, error: 'On this date must be a valid calendar date (YYYY-MM-DD).' };
+      }
+
+      let penaltyCents: number | undefined;
+      if (input.penaltyCents !== undefined) {
+        if (
+          typeof input.penaltyCents !== 'number' ||
+          !Number.isSafeInteger(input.penaltyCents) ||
+          input.penaltyCents < CHORE_PENALTY_MIN_CENTS ||
+          input.penaltyCents > CHORE_PENALTY_MAX_CENTS
+        ) {
+          return {
+            ok: false,
+            error: `Penalty if missed must be between ${formatUsdCents(CHORE_PENALTY_MIN_CENTS)} and ${formatUsdCents(CHORE_PENALTY_MAX_CENTS)}.`
+          };
+        }
+        penaltyCents = input.penaltyCents;
+      }
+
+      const validated: ParsedChoreCreateInput = {
+        name,
+        icon,
+        rewardCents: input.rewardCents,
+        mode: parsedMode.mode,
+        kidIds,
+        repeat: 'once',
+        days: [],
+        onceOn
+      };
+      if (penaltyCents !== undefined) {
+        validated.penaltyCents = penaltyCents;
+      }
+      return { ok: true, input: validated };
     }
     default:
       return assertNever(repeat);

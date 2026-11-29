@@ -22,6 +22,7 @@ import type { Actions, PageServerLoad } from './$types';
 type FamilyActionName =
   | 'addKid'
   | 'updateMember'
+  | 'toggleCelebrations'
   | 'archiveKid'
   | 'deleteArchivedKid'
   | 'updateTimezone'
@@ -166,6 +167,55 @@ export const actions: Actions = {
       };
     } catch (err) {
       return handleActionError('updateMember', err, { memberId });
+    }
+  },
+
+  toggleCelebrations: async ({ request, locals }) => {
+    if (!locals.session) {
+      return fail(401, {
+        action: 'toggleCelebrations' as const,
+        success: false as const,
+        error: 'Authentication required.',
+        code: 'unauthenticated' as const
+      });
+    }
+    if (!locals.session.canAccessParent) {
+      return fail(403, {
+        action: 'toggleCelebrations' as const,
+        success: false as const,
+        error: 'Only a parent can perform this action.',
+        code: 'forbidden' as const
+      });
+    }
+
+    const formData = await request.formData();
+    const memberId = readStringField(formData, 'memberId').trim();
+    const enabledRaw = readStringField(formData, 'enabled').trim();
+
+    if (enabledRaw !== 'true' && enabledRaw !== 'false') {
+      return fail(400, {
+        action: 'toggleCelebrations' as const,
+        success: false as const,
+        error: 'Celebrations setting must be true or false.',
+        memberId
+      });
+    }
+
+    const enabled = enabledRaw === 'true';
+    const familyService = locals.familyService ?? getFamilyService();
+    try {
+      const updated = await familyService.setCelebrationsEnabled(locals.session, memberId, enabled);
+      return {
+        action: 'toggleCelebrations' as const,
+        success: true as const,
+        message: updated.celebrationsOn
+          ? `Turned celebrations on for ${updated.name}.`
+          : `Turned celebrations off for ${updated.name}.`,
+        memberId: updated.id,
+        celebrationsOn: updated.celebrationsOn
+      };
+    } catch (err) {
+      return handleActionError('toggleCelebrations', err, { memberId });
     }
   },
 

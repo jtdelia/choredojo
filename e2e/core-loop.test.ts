@@ -310,3 +310,173 @@ test('send back with reason, kid redo, and Approve all (leaving unrelated reques
     await kidDevice.context.close();
   }
 });
+
+test('stacked undo toasts keep all Undo buttons accessible, Approve all only approves captured items, and failed deferred commit surfaces banner after navigation', async ({
+  browser,
+  page
+}) => {
+  await completeFirstRunSetup(page, { selectAllStarterChores: false });
+
+  await createChoreViaSheet(page, {
+    name: 'Make bed',
+    kidNames: ['Riley'],
+    rewardPreset: '$0.25'
+  });
+  await createChoreViaSheet(page, {
+    name: 'Feed pet',
+    kidNames: ['Riley'],
+    rewardPreset: '$0.50'
+  });
+  await createChoreViaSheet(page, {
+    name: 'Water plants',
+    kidNames: ['Riley'],
+    rewardPreset: '$0.75'
+  });
+
+  const kidDevice = await linkKidDevice(browser, page, { lockedKidName: 'Riley' });
+
+  try {
+    await kidDevice.page.getByRole('button', { name: 'Check Make bed' }).click();
+    await expect(
+      kidDevice.page.getByTestId('kid-chore-card').filter({ hasText: 'Make bed' })
+    ).toHaveAttribute('data-status', 'pending');
+    await kidDevice.page.getByRole('button', { name: 'Check Feed pet' }).click();
+    await expect(
+      kidDevice.page.getByTestId('kid-chore-card').filter({ hasText: 'Feed pet' })
+    ).toHaveAttribute('data-status', 'pending');
+
+    await page.goto('/manage/approve');
+    const makeBedCard = page
+      .locator('article[data-testid^="approval-completion-"]')
+      .filter({ hasText: 'Make bed' });
+    const feedPetCard = page
+      .locator('article[data-testid^="approval-completion-"]')
+      .filter({ hasText: 'Feed pet' });
+    await expect(makeBedCard).toBeVisible();
+    await expect(feedPetCard).toBeVisible();
+
+    // 1. Act on two items in quick succession -> BOTH Undo toasts & buttons remain visible
+    await makeBedCard.getByRole('button', { name: /Approve \$0\.25/i }).click();
+    await feedPetCard.getByRole('button', { name: /Approve \$0\.50/i }).click();
+
+    const makeBedToast = page.getByRole('status').filter({ hasText: 'Approved Make bed ($0.25)' });
+    const feedPetToast = page.getByRole('status').filter({ hasText: 'Approved Feed pet ($0.50)' });
+    await expect(makeBedToast).toBeVisible();
+    await expect(feedPetToast).toBeVisible();
+    await expectMinTapTarget(makeBedToast.getByRole('button', { name: /Undo/i }));
+    await expectMinTapTarget(feedPetToast.getByRole('button', { name: /Undo/i }));
+    await expectNoHorizontalOverflow(page);
+
+    // Undo the EARLIER item (Make bed) while letting Feed pet commit
+    const feedPetCommit = waitForUndoApprovalCommit(page);
+    await makeBedToast.getByRole('button', { name: /Undo/i }).click();
+    await expect(makeBedToast).toBeHidden();
+    await expect(makeBedCard).toBeVisible();
+    await expect(feedPetToast).toBeVisible();
+    await feedPetCommit;
+
+    // 2. Queue Send back on Make bed, then click Approve all -> approves ONLY Water plants (not Make bed)
+    await kidDevice.page.getByRole('button', { name: 'Check Water plants' }).click();
+    await expect(
+      kidDevice.page.getByTestId('kid-chore-card').filter({ hasText: 'Water plants' })
+    ).toHaveAttribute('data-status', 'pending');
+    await page.reload();
+
+    const waterPlantsCard = page
+      .locator('article[data-testid^="approval-completion-"]')
+      .filter({ hasText: 'Water plants' });
+    await expect(makeBedCard).toBeVisible();
+    await expect(waterPlantsCard).toBeVisible();
+
+    await makeBedCard.getByRole('button', { name: /Send back/i }).click();
+    const sendBackDialog = page.getByRole('dialog', { name: 'Send chore back' });
+    await expect(sendBackDialog).toBeVisible();
+    await sendBackDialog.getByLabel(/^Reason/i).fill('Straighten pillow');
+    await sendBackDialog.getByRole('button', { name: 'Send back' }).click();
+    await expect(sendBackDialog).toBeHidden();
+
+    const approveAllBtn = page.getByRole('button', { name: 'Approve all (1 · $0.75)' });
+    await expect(approveAllBtn).toBeVisible();
+
+    const bothCommitsDone = Promise.all([
+      page.waitForResponse(
+        (res) =>
+          res.url().includes('/api/approvals') &&
+          res.request().method() === 'POST' &&
+          (res.request().postData() ?? '').includes('sendBackCompletion'),
+        { timeout: 12_000 }
+      ),
+      page.waitForResponse(
+        (res) =>
+          res.url().includes('/api/approvals') &&
+          res.request().method() === 'POST' &&
+          (res.request().postData() ?? '').includes('approveAllCompletions'),
+        { timeout: 12_000 }
+      )
+    ]);
+    await approveAllBtn.click();
+    const [sendBackResp, approveAllResp] = await bothCommitsDone;
+    expect(sendBackResp.status()).toBe(200);
+    expect(approveAllResp.status()).toBe(200);
+    await expect(page.getByRole('status').filter({ hasText: /Undo/i })).toHaveCount(0);
+
+    // Kid has $0.50 (Feed pet) + $0.75 (Water plants) = $1.25, and Make bed is sent back
+    await kidDevice.page.reload();
+    const celebrationDialog = kidDevice.page.getByRole('dialog', { name: 'Nice work!' });
+    await expect(celebrationDialog).toBeVisible();
+    await celebrationDialog.getByRole('button', { name: 'Awesome!' }).click();
+    await expect(kidDevice.page.getByTestId('tile-balance')).toContainText('$1.25');
+    const kidBedCard = kidDevice.page.getByTestId('kid-chore-card').filter({ hasText: 'Make bed' });
+    await expect(kidBedCard).toHaveAttribute('data-status', 'sent_back');
+
+    // 3. Failed deferred commit after navigation surfaces dismissible error banner in parent layout
+    await kidDevice.page.getByRole('button', { name: 'Check Make bed again' }).click();
+    await expect(kidBedCard).toHaveAttribute('data-status', 'pending');
+    await page.reload();
+    await expect(makeBedCard).toBeVisible();
+
+    let failOnce = true;
+    await page.route('**/api/approvals', async (route) => {
+      if (failOnce && route.request().method() === 'POST') {
+        failOnce = false;
+        await route.fulfill({
+          status: 500,
+          contentType: 'application/json',
+          body: JSON.stringify({ error: 'Simulated server outage' })
+        });
+        return;
+      }
+      await route.continue();
+    });
+
+    try {
+      await makeBedCard.getByRole('button', { name: /Approve \$0\.25/i }).click();
+      await expect(
+        page.getByRole('status').filter({ hasText: 'Approved Make bed ($0.25)' })
+      ).toBeVisible();
+
+      // Navigate away immediately before 5s timer -> triggers keepalive flush that fails with 500
+      const parentMobileNav = page.getByRole('navigation', { name: 'Parent mobile navigation' });
+      await parentMobileNav.getByRole('link', { name: 'Family' }).click();
+      await page.waitForURL('**/family');
+
+      const errorBanner = page.getByTestId('deferred-commit-error-banner');
+      await expect(errorBanner).toBeVisible();
+      await expect(errorBanner).toContainText('Could not save: Approved Make bed ($0.25)');
+      await expect(errorBanner).toContainText('Simulated server outage');
+      await expectMinTapTarget(errorBanner.getByRole('link', { name: /Review & retry/i }));
+      await expectMinTapTarget(errorBanner.getByRole('button', { name: 'Dismiss' }));
+      await expectNoHorizontalOverflow(page);
+
+      await errorBanner.getByRole('button', { name: 'Dismiss' }).click();
+      await expect(errorBanner).toHaveCount(0);
+
+      await page.reload();
+      await expect(page.getByTestId('deferred-commit-error-banner')).toHaveCount(0);
+    } finally {
+      await page.unroute('**/api/approvals');
+    }
+  } finally {
+    await kidDevice.context.close();
+  }
+});

@@ -564,4 +564,103 @@ describe('/family server load and actions (integration)', () => {
       expect(kidBoardRes.status).toBe(403);
     }
   });
+
+  it('toggles a kid celebrations setting via toggleCelebrations and enforces validation and authorization', async () => {
+    const { service } = createHarness();
+    const { setup } = await seedFamily(service);
+    const kidId = setup.kids[0].id;
+
+    const link = await service.createDeviceLinkCode(setup.session, {
+      lockedKidId: kidId
+    });
+    const kidDevice = await service.redeemDeviceLinkCode(link.code);
+
+    // Initially celebrations are on
+    const initialSettings = await service.getFamilySettings(setup.session);
+    expect(initialSettings.activeMembers.find((m) => m.id === kidId)?.celebrationsOn).toBe(true);
+
+    // Parent turns celebrations off for Riley
+    const turnOffReq = makeActionEvent({
+      service,
+      session: setup.session,
+      fields: { memberId: kidId, enabled: 'false' }
+    });
+    const turnOffRes = await actions.toggleCelebrations(turnOffReq.event);
+    expect(isActionFailure(turnOffRes)).toBe(false);
+    expect(turnOffRes).toMatchObject({
+      action: 'toggleCelebrations',
+      success: true,
+      memberId: kidId,
+      celebrationsOn: false
+    });
+
+    const settingsAfterOff = await service.getFamilySettings(setup.session);
+    expect(settingsAfterOff.activeMembers.find((m) => m.id === kidId)?.celebrationsOn).toBe(false);
+    const kidHomeAfterOff = await service.getKidHomeView(kidDevice.session);
+    expect(kidHomeAfterOff.celebrationsOn).toBe(false);
+
+    // Parent turns celebrations back on
+    const turnOnReq = makeActionEvent({
+      service,
+      session: setup.session,
+      fields: { memberId: kidId, enabled: 'true' }
+    });
+    const turnOnRes = await actions.toggleCelebrations(turnOnReq.event);
+    expect(isActionFailure(turnOnRes)).toBe(false);
+    expect(turnOnRes).toMatchObject({
+      action: 'toggleCelebrations',
+      success: true,
+      memberId: kidId,
+      celebrationsOn: true
+    });
+
+    // Invalid boolean value -> 400
+    const badValueReq = makeActionEvent({
+      service,
+      session: setup.session,
+      fields: { memberId: kidId, enabled: 'maybe' }
+    });
+    const badValueRes = await actions.toggleCelebrations(badValueReq.event);
+    expect(isActionFailure(badValueRes)).toBe(true);
+    if (isActionFailure(badValueRes)) {
+      expect(badValueRes.status).toBe(400);
+    }
+
+    // Cannot configure celebrations on a parent member -> 400
+    const parentTargetReq = makeActionEvent({
+      service,
+      session: setup.session,
+      fields: { memberId: setup.parent.id, enabled: 'false' }
+    });
+    const parentTargetRes = await actions.toggleCelebrations(parentTargetReq.event);
+    expect(isActionFailure(parentTargetRes)).toBe(true);
+    if (isActionFailure(parentTargetRes)) {
+      expect(parentTargetRes.status).toBe(400);
+    }
+
+    // Kid session cannot use parent /family action even for their own memberId
+    const kidSelfReq = makeActionEvent({
+      service,
+      session: kidDevice.session,
+      fields: { memberId: kidId, enabled: 'false' }
+    });
+    const kidSelfRes = await actions.toggleCelebrations(kidSelfReq.event);
+    expect(isActionFailure(kidSelfRes)).toBe(true);
+    if (isActionFailure(kidSelfRes)) {
+      expect(kidSelfRes.status).toBe(403);
+    }
+
+    // Archived kid -> 409
+    await service.archiveKid(setup.session, kidId);
+    const archivedReq = makeActionEvent({
+      service,
+      session: setup.session,
+      fields: { memberId: kidId, enabled: 'false' }
+    });
+    const archivedRes = await actions.toggleCelebrations(archivedReq.event);
+    expect(isActionFailure(archivedRes)).toBe(true);
+    if (isActionFailure(archivedRes)) {
+      expect(archivedRes.status).toBe(409);
+    }
+  });
 });

@@ -1,18 +1,25 @@
 <script lang="ts">
-  import { goto } from '$app/navigation';
+  import { afterNavigate, goto } from '$app/navigation';
   import { resolve } from '$app/paths';
   import { page } from '$app/state';
   import type { Pathname } from '$app/types';
+  import { onMount, type Snippet } from 'svelte';
+  import {
+    DEFERRED_COMMIT_NOTICE_EVENT,
+    dismissDeferredCommitNotice,
+    readDeferredCommitNotices,
+    type DeferredCommitNotice
+  } from '$lib/components/approvals/approvals-helpers';
   import MemberAvatar from '$lib/components/MemberAvatar.svelte';
   import ProfileSwitcherSheet from '$lib/components/ProfileSwitcherSheet.svelte';
   import { lockBoardRequest, logoutRequest } from '$lib/profile-actions';
   import type { LayoutData } from './$types';
-  import type { Snippet } from 'svelte';
 
   let { data, children }: { data: LayoutData; children: Snippet } = $props();
 
   let switcherOpen = $state(false);
   let actionBusy = $state(false);
+  let deferredNotices = $state<DeferredCommitNotice[]>([]);
 
   const navItems = [
     { href: '/manage/approve', label: 'Approve' },
@@ -29,6 +36,26 @@
       ? '1 pending approval'
       : `${pendingApprovalsCount} pending approvals`
   );
+
+  function syncDeferredNotices(): void {
+    deferredNotices = readDeferredCommitNotices();
+  }
+
+  function handleDismissNotice(id: string): void {
+    deferredNotices = dismissDeferredCommitNotice(id);
+  }
+
+  onMount(() => {
+    syncDeferredNotices();
+    window.addEventListener(DEFERRED_COMMIT_NOTICE_EVENT, syncDeferredNotices);
+    return () => {
+      window.removeEventListener(DEFERRED_COMMIT_NOTICE_EVENT, syncDeferredNotices);
+    };
+  });
+
+  afterNavigate(() => {
+    syncDeferredNotices();
+  });
 
   function isActiveNav(href: string): boolean {
     const pathname = page.url.pathname;
@@ -147,6 +174,40 @@
   </header>
 
   <main class="mx-auto w-full max-w-4xl flex-1 px-4 pt-5 pb-24 sm:pb-8">
+    {#if deferredNotices.length > 0}
+      <div class="mb-4 space-y-2">
+        {#each deferredNotices as notice (notice.id)}
+          <div
+            role="alert"
+            data-testid="deferred-commit-error-banner"
+            class="flex flex-col gap-2 rounded-2xl border border-status-danger/30 bg-status-danger-soft px-4 py-3 text-sm text-status-danger sm:flex-row sm:items-center sm:justify-between"
+          >
+            <div class="min-w-0 flex-1">
+              <p class="font-bold">Could not save: {notice.actionLabel}</p>
+              <p class="mt-0.5 text-xs font-medium">{notice.error}</p>
+            </div>
+            <div class="flex shrink-0 flex-wrap items-center gap-2">
+              {#if page.url.pathname !== notice.retryHref}
+                <a
+                  href={resolve(notice.retryHref as Pathname)}
+                  class="inline-flex min-h-[44px] items-center justify-center rounded-xl border border-status-danger/40 bg-surface px-3 py-2 text-xs font-bold text-status-danger transition-colors hover:bg-surface-subtle focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+                >
+                  Review &amp; retry
+                </a>
+              {/if}
+              <button
+                type="button"
+                onclick={() => handleDismissNotice(notice.id)}
+                class="inline-flex min-h-[44px] items-center justify-center rounded-xl px-3 py-2 text-xs font-bold hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+              >
+                Dismiss
+              </button>
+            </div>
+          </div>
+        {/each}
+      </div>
+    {/if}
+
     {@render children()}
   </main>
 

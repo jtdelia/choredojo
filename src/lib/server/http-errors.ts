@@ -1,5 +1,6 @@
 import type { ParentAuthErrorCode } from '$lib/server/auth';
 import type { FamilyServiceErrorCode } from '$lib/server/family-service';
+import type { StoreErrorCode } from '$lib/server/store';
 
 export type FamilyServiceHttpStatus = 400 | 401 | 403 | 404 | 409 | 423 | 429;
 
@@ -7,18 +8,37 @@ function assertNever(value: never): never {
   throw new Error(`Unexpected variant: ${String(value)}`);
 }
 
+const STORE_ERROR_CODES: Record<StoreErrorCode, true> = {
+  family_already_exists: true,
+  family_not_found: true,
+  member_not_found: true,
+  member_not_kid: true,
+  member_not_archived: true,
+  member_archived: true,
+  member_email_conflict: true,
+  chore_not_found: true,
+  chore_not_due: true,
+  chore_not_assigned: true,
+  completion_not_found: true,
+  completion_already_exists: true,
+  completion_already_claimed: true,
+  completion_not_owner: true,
+  completion_not_pending: true,
+  request_not_found: true,
+  request_not_owner: true,
+  request_not_pending: true,
+  request_wrong_kind: true,
+  ledger_entry_already_exists: true,
+  session_not_found: true,
+  device_link_already_exists: true,
+  device_link_not_found: true,
+  device_link_used: true,
+  device_link_expired: true,
+  invalid_document: true
+};
+
 const ALLOWED_ERROR_CODES = new Set<string>([
-  // StoreErrorCode
-  'family_already_exists',
-  'family_not_found',
-  'member_not_found',
-  'member_not_kid',
-  'member_not_archived',
-  'member_email_conflict',
-  'device_link_already_exists',
-  'device_link_not_found',
-  'device_link_used',
-  'device_link_expired',
+  ...Object.keys(STORE_ERROR_CODES),
   // Common gRPC / Firestore numeric & symbolic codes
   '0',
   '1',

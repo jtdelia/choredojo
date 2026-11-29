@@ -489,6 +489,9 @@ function parseSessionRecord(tokenHash: string, data: Record<string, unknown>): S
     createdAt: typeof data.createdAt === 'string' ? data.createdAt : ''
   };
 
+  if (typeof data.email === 'string' && data.email.trim() !== '') {
+    record.email = normalizeEmail(data.email);
+  }
   if (typeof data.label === 'string' && data.label.trim() !== '') {
     record.label = data.label;
   }
@@ -508,6 +511,9 @@ function serializeSessionRecord(record: SessionRecord): Record<string, unknown> 
     lastSeenAt: record.lastSeenAt,
     createdAt: record.createdAt
   };
+  if (record.email !== undefined) {
+    doc.email = normalizeEmail(record.email);
+  }
   if (record.label !== undefined) {
     doc.label = record.label;
   }

@@ -913,6 +913,41 @@ function serializeCelebrationRecord(record: CelebrationRecord): Record<string, u
   return doc;
 }
 
+function celebrationKindRank(kind: CelebrationRecord['kind']): number {
+  switch (kind) {
+    case 'approval':
+      return 0;
+    case 'badge':
+      return 1;
+    case 'belt':
+      return 2;
+    default:
+      return assertNever(kind);
+  }
+}
+
+function compareCelebrations(a: CelebrationRecord, b: CelebrationRecord): number {
+  const timeCmp = a.createdAt.localeCompare(b.createdAt);
+  if (timeCmp !== 0) {
+    return timeCmp;
+  }
+  const kindCmp = celebrationKindRank(a.kind) - celebrationKindRank(b.kind);
+  if (kindCmp !== 0) {
+    return kindCmp;
+  }
+  if (a.kind === 'approval' && b.kind === 'approval') {
+    const oldCmp = a.payload.oldBalanceCents - b.payload.oldBalanceCents;
+    if (oldCmp !== 0) {
+      return oldCmp;
+    }
+    const newCmp = a.payload.newBalanceCents - b.payload.newBalanceCents;
+    if (newCmp !== 0) {
+      return newCmp;
+    }
+  }
+  return a.id.localeCompare(b.id);
+}
+
 function parseHabitRecord(id: string, data: Record<string, unknown>): HabitRecord {
   const record: HabitRecord = {
     id,
@@ -2784,7 +2819,7 @@ export function createFamilyStore(db?: Firestore): FamilyStore {
       return snap.docs
         .map((doc) => parseCelebrationRecord(doc.id, doc.data()))
         .filter((item) => item.seenAt === undefined)
-        .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
+        .sort(compareCelebrations);
     },
 
     async markCelebrationsSeen(

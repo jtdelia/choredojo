@@ -921,5 +921,66 @@ describe('Phase 2 Firestore store — chores, completions, and approvals (emulat
       expect(exported.celebrations).toHaveLength(3);
       expect(exported.goals).toHaveLength(2);
     });
+
+    it('orders same-timestamp unseen approval celebrations by balance progression rather than document ID', async () => {
+      const db = getTestFirestore();
+      const store = createFamilyStore(db);
+      const setup = await seedFamily(store);
+      const [riley] = setup.kids;
+      const day = parseLocalDay('2026-06-15');
+
+      const trash = await store.createChore({
+        name: 'Take out trash',
+        icon: 'trash',
+        rewardCents: 75,
+        enabled: true,
+        mode: 'each',
+        kidIds: [riley.id],
+        repeat: 'daily',
+        days: []
+      });
+      const sweep = await store.createChore({
+        name: 'Sweep porch',
+        icon: 'broom',
+        rewardCents: 50,
+        enabled: true,
+        mode: 'each',
+        kidIds: [riley.id],
+        repeat: 'daily',
+        days: []
+      });
+
+      const comp1 = await store.submitCompletion({
+        choreId: trash.id,
+        kidId: riley.id,
+        date: day,
+        submittedAt: '2026-06-15T10:00:00.000Z'
+      });
+      const comp2 = await store.submitCompletion({
+        choreId: sweep.id,
+        kidId: riley.id,
+        date: day,
+        submittedAt: '2026-06-15T10:01:00.000Z'
+      });
+
+      const batchDecidedAt = '2026-06-15T12:00:00.000Z';
+      await store.approveCompletion({
+        completionId: comp1.id,
+        decidedBy: setup.parent.id,
+        decidedAt: batchDecidedAt,
+        celebrationId: 'cel-z-first'
+      });
+      await store.approveCompletion({
+        completionId: comp2.id,
+        decidedBy: setup.parent.id,
+        decidedAt: batchDecidedAt,
+        celebrationId: 'cel-a-second'
+      });
+
+      const unseen = await store.listUnseenCelebrationsForKid(riley.id);
+      expect(unseen.map((c) => c.id)).toEqual(['cel-z-first', 'cel-a-second']);
+      expect(unseen[0]?.kind === 'approval' ? unseen[0].payload.oldBalanceCents : -1).toBe(0);
+      expect(unseen[1]?.kind === 'approval' ? unseen[1].payload.newBalanceCents : -1).toBe(125);
+    });
   });
 });

@@ -1,4 +1,12 @@
 export {
+  buildFirebaseAuthProxyUrl,
+  proxyFirebaseAuthRequest,
+  resolveFirebaseAuthUpstreamHost,
+  sanitizeFirebaseAuthPath,
+  stripAppSessionCookie,
+  type ProxyFirebaseAuthRequestParams
+} from './auth-proxy';
+export {
   getClearSessionCookieOptions,
   getSessionCookieOptions,
   parseSessionCookie,
@@ -8,6 +16,7 @@ export {
   type SessionCookieAttributes,
   type SessionCookieOptionsInput
 } from './cookie';
+export { getPublicFirebaseConfig, type PublicFirebaseConfig } from './firebase-client-config';
 export {
   createGoogleIdTokenVerifier,
   ParentAuthError,
@@ -18,6 +27,16 @@ export {
   type VerifyParentGoogleIdTokenOptions
 } from './google-auth';
 export { DEFAULT_ARGON2_PIN_PARAMS, hashPin, verifyPin, type Argon2PinParams } from './pin-hash';
+export {
+  classifyRoute,
+  defaultDestinationForSession,
+  evaluateRouteAccess,
+  isReadMethod,
+  isSecureRequest,
+  type EvaluateRouteAccessInput,
+  type RouteAccessDecision,
+  type RouteCategory
+} from './route-guard';
 export {
   generateDeviceLinkCode,
   generateSessionToken,

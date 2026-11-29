@@ -83,4 +83,72 @@ describe('GET / (+page.server.ts load)', () => {
       }
     });
   });
+
+  it('redirects signed-in sessions to their default destination', async () => {
+    const familyService = createFamilyService({
+      store: createFamilyStore(getTestFirestore()),
+      clock: createFakeClock('2026-06-15T12:00:00Z')
+    });
+
+    await expect(
+      callHomeLoad({
+        familyService,
+        session: {
+          kind: 'parent',
+          sessionId: 'sess-1',
+          memberId: null,
+          lockedKidId: null,
+          activeMemberId: null,
+          activeMemberRole: null,
+          parentUnlockedAt: null,
+          email: 'mom@example.com',
+          canAccessParent: true,
+          expiresAt: '2026-09-15T12:00:00Z',
+          lastSeenAt: '2026-06-15T12:00:00Z'
+        }
+      })
+    ).rejects.toMatchObject({ status: 303, location: '/setup' });
+
+    await getTestFirestore().doc('family/main').set({
+      name: 'The Smiths',
+      timezone: 'America/Los_Angeles',
+      rev: 1
+    });
+
+    await expect(
+      callHomeLoad({
+        familyService,
+        session: {
+          kind: 'kid',
+          sessionId: 'sess-2',
+          memberId: null,
+          lockedKidId: 'kid-1',
+          activeMemberId: 'kid-1',
+          activeMemberRole: 'kid',
+          parentUnlockedAt: null,
+          canAccessParent: false,
+          expiresAt: '2026-09-15T12:00:00Z',
+          lastSeenAt: '2026-06-15T12:00:00Z'
+        }
+      })
+    ).rejects.toMatchObject({ status: 303, location: '/home' });
+
+    await expect(
+      callHomeLoad({
+        familyService,
+        session: {
+          kind: 'board',
+          sessionId: 'sess-3',
+          memberId: null,
+          lockedKidId: null,
+          activeMemberId: null,
+          activeMemberRole: null,
+          parentUnlockedAt: null,
+          canAccessParent: false,
+          expiresAt: '2026-09-15T12:00:00Z',
+          lastSeenAt: '2026-06-15T12:00:00Z'
+        }
+      })
+    ).rejects.toMatchObject({ status: 303, location: '/board' });
+  });
 });

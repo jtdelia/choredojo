@@ -174,6 +174,41 @@ function readStringPayloadField(payload: Record<string, unknown>, key: string): 
   return trimmed.length > 0 ? trimmed : null;
 }
 
+function celebrationKindRank(kind: CelebrationRecord['kind']): number {
+  switch (kind) {
+    case 'approval':
+      return 0;
+    case 'badge':
+      return 1;
+    case 'belt':
+      return 2;
+    default:
+      return assertNever(kind);
+  }
+}
+
+function compareCelebrations(a: CelebrationRecord, b: CelebrationRecord): number {
+  const timeCmp = a.createdAt.localeCompare(b.createdAt);
+  if (timeCmp !== 0) {
+    return timeCmp;
+  }
+  const kindCmp = celebrationKindRank(a.kind) - celebrationKindRank(b.kind);
+  if (kindCmp !== 0) {
+    return kindCmp;
+  }
+  if (a.kind === 'approval' && b.kind === 'approval') {
+    const oldCmp = a.payload.oldBalanceCents - b.payload.oldBalanceCents;
+    if (oldCmp !== 0) {
+      return oldCmp;
+    }
+    const newCmp = a.payload.newBalanceCents - b.payload.newBalanceCents;
+    if (newCmp !== 0) {
+      return newCmp;
+    }
+  }
+  return a.id.localeCompare(b.id);
+}
+
 export function summarizeCelebrations(
   records: readonly CelebrationRecord[]
 ): CelebrationSheetSummary {
@@ -183,7 +218,7 @@ export function summarizeCelebrations(
   let newBalanceCents: number | undefined;
   let approvalCount = 0;
 
-  for (const record of records) {
+  for (const record of [...records].sort(compareCelebrations)) {
     celebrationIds.push(record.id);
 
     switch (record.kind) {

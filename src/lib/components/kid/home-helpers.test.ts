@@ -161,6 +161,44 @@ describe('kid home helpers', () => {
       ]);
     });
 
+    it('orders same-timestamp approval celebrations by balance progression regardless of ID order', () => {
+      const records: CelebrationRecord[] = [
+        {
+          id: 'cel-a-second-approved',
+          kidId: 'kid-1',
+          kind: 'approval',
+          createdAt: '2026-06-15T18:00:00.000Z',
+          payload: {
+            source: 'completion',
+            refId: 'comp-2',
+            title: 'Sweep porch',
+            amountCents: 50,
+            oldBalanceCents: 75,
+            newBalanceCents: 125
+          }
+        },
+        {
+          id: 'cel-z-first-approved',
+          kidId: 'kid-1',
+          kind: 'approval',
+          createdAt: '2026-06-15T18:00:00.000Z',
+          payload: {
+            source: 'completion',
+            refId: 'comp-1',
+            title: 'Take out trash',
+            amountCents: 75,
+            oldBalanceCents: 0,
+            newBalanceCents: 75
+          }
+        }
+      ];
+
+      const summary = summarizeCelebrations(records);
+      expect(summary.celebrationIds).toEqual(['cel-z-first-approved', 'cel-a-second-approved']);
+      expect(summary.oldBalanceCents).toBe(0);
+      expect(summary.newBalanceCents).toBe(125);
+    });
+
     it('summarizes badge and belt celebrations without crashing', () => {
       const records: CelebrationRecord[] = [
         {

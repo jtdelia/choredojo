@@ -32,7 +32,11 @@ export {
   defaultDestinationForSession,
   evaluateRouteAccess,
   isReadMethod,
+  isRevisionPollRequest,
+  isSafeHttpMethod,
+  isSameOriginApiMutation,
   isSecureRequest,
+  normalizePathname,
   type EvaluateRouteAccessInput,
   type RouteAccessDecision,
   type RouteCategory

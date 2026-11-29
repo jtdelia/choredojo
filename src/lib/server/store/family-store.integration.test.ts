@@ -1,4 +1,4 @@
-import { afterAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   cloneDefaultBeltLadder,
   DEFAULT_BELT_LADDER,
@@ -694,6 +694,151 @@ describe('Firestore FamilyStore (emulator integration)', () => {
       expect(exported.celebrations).toEqual([]);
       expect(exported.sessions).toEqual([]);
       expect(exported.deviceLinks).toEqual([]);
+    });
+
+    it('reads all collections inside a single Firestore read-only transaction', async () => {
+      const db = getTestFirestore();
+      const store = createFamilyStore(db);
+
+      await store.createFamilySetup({
+        family: {
+          name: 'The Smiths',
+          timezone: 'America/Los_Angeles',
+          createdAt: '2026-06-15T12:00:00.000Z'
+        },
+        parent: {
+          name: 'Alex',
+          email: 'alex@example.com',
+          color: 'ember',
+          avatar: 'A',
+          pinHash: 'hash-a'
+        },
+        kids: []
+      });
+
+      const txSpy = vi.spyOn(db, 'runTransaction');
+      try {
+        const exported = await store.exportAllFamilyData();
+        expect(exported.family?.name).toBe('The Smiths');
+        expect(txSpy).toHaveBeenCalledTimes(1);
+        expect(txSpy.mock.calls[0]?.[1]).toEqual({ readOnly: true });
+      } finally {
+        txSpy.mockRestore();
+      }
+    });
+  });
+
+  describe('code review hardening invariants (batch ordering, uniqueness, error hygiene)', () => {
+    it('deletes dependent kid records before deleting members/{kidId} in the final batch', async () => {
+      const db = getTestFirestore();
+      const store = createFamilyStore(db);
+
+      const setup = await store.createFamilySetup({
+        family: {
+          name: 'The Smiths',
+          timezone: 'America/Los_Angeles',
+          createdAt: '2026-06-15T12:00:00.000Z'
+        },
+        parent: {
+          name: 'Alex',
+          email: 'alex@example.com',
+          color: 'ember',
+          avatar: 'A',
+          pinHash: 'hash-a'
+        },
+        kids: [{ name: 'Riley', color: 'ocean', avatar: 'R', pinHash: 'hash-r' }]
+      });
+      const kidId = setup.kids[0].id;
+      await store.archiveKid(kidId, '2026-06-15T13:00:00.000Z');
+
+      // Seed 460 dependent ledger docs (> MAX_BATCH_OPERATIONS=450) to span multiple batches
+      for (let batchIdx = 0; batchIdx < 2; batchIdx++) {
+        const seedBatch = db.batch();
+        const count = batchIdx === 0 ? 250 : 210;
+        for (let i = 0; i < count; i++) {
+          seedBatch.set(db.collection('ledger').doc(`entry-${batchIdx}-${i}`), {
+            kidId,
+            amountCents: 10
+          });
+        }
+        await seedBatch.commit();
+      }
+
+      // Spy on batch() to verify members/{kidId} is NOT deleted in batch 0, only in the final batch
+      const originalBatch = db.batch.bind(db);
+      const deletedPathsPerBatch: string[][] = [];
+      const batchSpy = vi.spyOn(db, 'batch').mockImplementation(() => {
+        const realBatch = originalBatch();
+        const deletedPaths: string[] = [];
+        deletedPathsPerBatch.push(deletedPaths);
+        const origDelete = realBatch.delete.bind(realBatch);
+        realBatch.delete = ((ref: Parameters<typeof realBatch.delete>[0], ...rest: unknown[]) => {
+          deletedPaths.push(ref.path);
+          return (origDelete as (...args: unknown[]) => typeof realBatch)(ref, ...rest);
+        }) as typeof realBatch.delete;
+        return realBatch;
+      });
+
+      try {
+        await store.permanentlyDeleteArchivedKid(kidId);
+      } finally {
+        batchSpy.mockRestore();
+      }
+
+      expect(deletedPathsPerBatch.length).toBeGreaterThanOrEqual(2);
+      const memberDocPath = `members/${kidId}`;
+      for (let i = 0; i < deletedPathsPerBatch.length - 1; i++) {
+        expect(deletedPathsPerBatch[i]).not.toContain(memberDocPath);
+      }
+      expect(deletedPathsPerBatch[deletedPathsPerBatch.length - 1]).toContain(memberDocPath);
+
+      expect(await store.getMember(kidId)).toBeNull();
+      expect((await db.collection('ledger').where('kidId', '==', kidId).get()).empty).toBe(true);
+    });
+
+    it('enforces atomic createDeviceLink uniqueness via create() and throws device_link_already_exists on collision', async () => {
+      const store = createFamilyStore(getTestFirestore());
+      const input = {
+        codeHash: 'unique-code-hash-1',
+        lockedKidId: null,
+        expiresAt: '2026-06-15T12:10:00.000Z',
+        createdAt: '2026-06-15T12:00:00.000Z',
+        createdBy: 'parent-1'
+      };
+
+      const results = await Promise.allSettled([
+        store.createDeviceLink(input),
+        store.createDeviceLink(input)
+      ]);
+      const fulfilled = results.filter((r) => r.status === 'fulfilled');
+      const rejected = results.filter((r) => r.status === 'rejected');
+
+      expect(fulfilled).toHaveLength(1);
+      expect(rejected).toHaveLength(1);
+      if (rejected[0]?.status === 'rejected') {
+        expect(rejected[0].reason).toMatchObject({
+          name: 'StoreError',
+          code: 'device_link_already_exists'
+        });
+      }
+    });
+
+    it('never leaks tokenHash in invalid session document error messages', async () => {
+      const db = getTestFirestore();
+      const store = createFamilyStore(db);
+      const secretTokenHash = 'super-sensitive-session-token-hash-value';
+
+      await db.collection('sessions').doc(secretTokenHash).set({
+        id: 'sess-corrupt',
+        kind: 'corrupt-kind'
+      });
+
+      await expect(store.getSession(secretTokenHash)).rejects.toThrow(StoreError);
+      try {
+        await store.getSession(secretTokenHash);
+      } catch (err) {
+        expect(err instanceof Error ? err.message : '').not.toContain(secretTokenHash);
+      }
     });
   });
 });

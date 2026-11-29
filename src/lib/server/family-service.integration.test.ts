@@ -1191,15 +1191,21 @@ describe('Family service', () => {
         canAccessParent: true
       });
 
-      // Parent action succeeds while within 5 minutes
+      // Parent action succeeds while within 5 minutes and non-/api/rev resolveSession refreshes idle timer
       clock.advanceMs(BOARD_PARENT_IDLE_TIMEOUT_MS - 1000);
       const stillUnlocked = await service.resolveSession(board.token);
       expect(stillUnlocked?.canAccessParent).toBe(true);
+      expect(stillUnlocked?.parentUnlockedAt).toBe(clock.now().toISOString());
       const link = await service.createDeviceLinkCode(stillUnlocked);
       expect(link.code).toMatch(/^[0-9]{6}$/);
 
-      // At 5 minutes idle, board locks parent out both on resolveSession and on parent commands
+      // 1 second later is NOT timed out because active activity refreshed parentUnlockedAt
       clock.advanceMs(1000);
+      const refreshedCheck = await service.resolveSession(board.token, { touch: false });
+      expect(refreshedCheck).not.toBeNull();
+      // Read-only polling ({ touch: false }) does NOT refresh parentUnlockedAt:
+      // advancing 5 full minutes idle from the last active refresh locks parent out
+      clock.advanceMs(BOARD_PARENT_IDLE_TIMEOUT_MS - 1000);
       await expect(service.createDeviceLinkCode(unlocked)).rejects.toMatchObject({
         name: 'FamilyServiceError',
         code: 'forbidden'
@@ -1776,6 +1782,71 @@ describe('Family service', () => {
       const board = await service.markDeviceAsFamilyBoard(setup.session);
       const unlocked = await service.switchProfile(board.session, setup.parent.id, '7391');
       expect(unlocked.canAccessParent).toBe(true);
+    });
+
+    it('counts concurrent wrong PIN attempts transactionally without undercounting or clearing lockout', async () => {
+      const { service, store, parentSession, riley } = await setupSampleFamily();
+      const board = await service.markDeviceAsFamilyBoard(parentSession);
+
+      // Fire 6 concurrent wrong PIN attempts -> at least 5 must be counted and lockout preserved
+      const outcomes = await Promise.allSettled(
+        Array.from({ length: 6 }, () => service.switchProfile(board.session, riley.id, '0000'))
+      );
+
+      expect(outcomes.every((o) => o.status === 'rejected')).toBe(true);
+      const updatedRiley = await store.getMember(riley.id);
+      expect(updatedRiley?.pinFails).toBe(5);
+      expect(updatedRiley?.pinLockedUntil).not.toBeNull();
+
+      // Correct PIN must now be rejected with pin_locked until the 5-minute lockout expires
+      await expect(service.switchProfile(board.session, riley.id, '4321')).rejects.toMatchObject({
+        code: 'pin_locked'
+      });
+    });
+
+    it('deduplicates concurrent first sign-ins for the same co-parent email atomically', async () => {
+      const { service, store } = await setupSampleFamily();
+
+      const dadToken = await issueEmulatorGoogleIdToken({
+        email: 'dad@family.org',
+        displayName: 'Jordan'
+      });
+
+      const [first, second] = await Promise.all([
+        service.signInWithGoogle(dadToken),
+        service.signInWithGoogle(dadToken)
+      ]);
+
+      expect(first.session.memberId).not.toBeNull();
+      expect(first.session.memberId).toBe(second.session.memberId);
+
+      const allMembers = await store.listMembers({ includeArchived: true });
+      const dadProfiles = allMembers.filter((m) => m.email === 'dad@family.org');
+      expect(dadProfiles).toHaveLength(1);
+    });
+
+    it('immediately denies and invalidates parent sessions when email is removed from PARENT_EMAILS', async () => {
+      const { service, store, clock, parentToken } = await setupSampleFamily();
+
+      // Simulate redeploy with mom@family.org removed from PARENT_EMAILS
+      const narrowedService = createFamilyService({
+        store,
+        clock,
+        defaultTimezone: 'America/Los_Angeles',
+        googleVerifier: createGoogleIdTokenVerifier({
+          auth: getTestAuth(),
+          allowlist: ['dad@family.org']
+        }),
+        allowlistedParentEmails: ['dad@family.org'],
+        pinHashParams: FAST_TEST_PIN_PARAMS
+      });
+
+      // Read-only poll ({ touch: false }) denies removed parent immediately
+      expect(await narrowedService.resolveSession(parentToken, { touch: false })).toBeNull();
+      // Full resolveSession invalidates and deletes the session
+      expect(await narrowedService.resolveSession(parentToken)).toBeNull();
+      // Session doc has been deleted from Firestore
+      expect(await service.resolveSession(parentToken)).toBeNull();
     });
   });
 });

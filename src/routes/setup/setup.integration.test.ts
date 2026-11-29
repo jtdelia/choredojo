@@ -21,15 +21,18 @@ import { AVATAR_EMOJI_PRESETS } from './setup-form';
 
 const FAST_PIN_PARAMS = { t: 1, m: 1024, p: 1, dkLen: 32 };
 
-async function issueEmulatorGoogleIdToken(email: string, displayName = 'Alex'): Promise<string> {
+async function issueEmulatorGoogleIdToken(email: string, displayName?: string): Promise<string> {
   const { authHost } = getEmulatorConfig();
+  const profile: Record<string, unknown> = {
+    sub: `google-${email}`,
+    email,
+    email_verified: true
+  };
+  if (displayName !== undefined) {
+    profile.name = displayName;
+  }
   const postBody = new URLSearchParams({
-    id_token: JSON.stringify({
-      sub: `google-${email}`,
-      email,
-      email_verified: true,
-      name: displayName
-    }),
+    id_token: JSON.stringify(profile),
     providerId: 'google.com'
   }).toString();
 
@@ -66,9 +69,9 @@ function createHarness(): {
     defaultTimezone: 'America/Los_Angeles',
     googleVerifier: createGoogleIdTokenVerifier({
       auth: getTestAuth(),
-      allowlist: ['mom@example.com', 'dad@example.com']
+      allowlist: ['mom@example.com', 'dad@example.com', 'dad.tanaka@example.com']
     }),
-    allowlistedParentEmails: ['mom@example.com', 'dad@example.com'],
+    allowlistedParentEmails: ['mom@example.com', 'dad@example.com', 'dad.tanaka@example.com'],
     pinHashParams: FAST_PIN_PARAMS
   });
   return { clock, store, service };
@@ -145,7 +148,7 @@ describe('/setup (+page.server.ts integration against emulators)', () => {
     expect(data.timeZones).toContain('America/Los_Angeles');
     expect(data.timeZones).toContain('UTC');
     expect(data.parentEmail).toBe('mom@example.com');
-    expect(data.suggestedParentName).toBe('Mom');
+    expect(data.suggestedParentName).toBe('Alex');
     expect(data.accentColors).toEqual(ACCENT_PALETTE);
     expect(data.avatarPresets).toEqual(AVATAR_EMOJI_PRESETS);
     expect(data.starterChores.map((c: { id: string }) => c.id)).toEqual(
@@ -154,6 +157,23 @@ describe('/setup (+page.server.ts integration against emulators)', () => {
     expect(data.starterHabits.map((h: { id: string }) => h.id)).toEqual(
       STARTER_HABIT_PRESETS.map((h) => h.id)
     );
+  });
+
+  it('falls back to email-derived display name when Google ID token omits a display name', async () => {
+    const { service } = createHarness();
+    const idToken = await issueEmulatorGoogleIdToken('dad.tanaka@example.com');
+    const signIn = await service.signInWithGoogle(idToken);
+
+    const data = await callSetupLoad({
+      familyService: service,
+      session: signIn.session
+    });
+
+    if (!data) {
+      throw new Error('Expected /setup load to return page data');
+    }
+    expect(data.parentEmail).toBe('dad.tanaka@example.com');
+    expect(data.suggestedParentName).toBe('Dad Tanaka');
   });
 
   it('redirects GET /setup to /manage/approve once the family exists', async () => {

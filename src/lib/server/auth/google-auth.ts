@@ -7,7 +7,7 @@ import {
 import { getRuntimeAuth } from '$lib/server/store/firestore';
 
 export type ParentAuthErrorCode =
-  'invalid_token' | 'missing_email' | 'email_unverified' | 'email_not_allowed';
+  'invalid_token' | 'invalid_provider' | 'missing_email' | 'email_unverified' | 'email_not_allowed';
 
 export class ParentAuthError extends Error {
   readonly code: ParentAuthErrorCode;
@@ -50,6 +50,13 @@ export async function verifyParentGoogleIdToken(
     decoded = await auth.verifyIdToken(idToken);
   } catch {
     throw new ParentAuthError('invalid_token', 'Invalid or expired Google ID token.');
+  }
+
+  if (decoded.firebase?.sign_in_provider !== 'google.com') {
+    throw new ParentAuthError(
+      'invalid_provider',
+      'Only Google sign-in is allowed for parent accounts.'
+    );
   }
 
   if (typeof decoded.email !== 'string' || decoded.email.trim().length === 0) {

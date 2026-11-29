@@ -219,5 +219,36 @@ describe('POST /api/auth/session and POST /api/auth/logout (integration)', () =>
     } as unknown as Parameters<typeof sessionPost>[0]);
 
     expect(missing.status).toBe(400);
+
+    // Non-Google provider (email/password) token must be rejected with 403 invalid_provider
+    const { authHost } = getEmulatorConfig();
+    const pwRes = await fetch(
+      `http://${authHost}/identitytoolkit.googleapis.com/v1/accounts:signUp?key=fake-api-key`,
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          email: 'mom@example.com',
+          password: 'password123',
+          returnSecureToken: true
+        })
+      }
+    );
+    expect(pwRes.ok).toBe(true);
+    const { idToken: passwordToken } = (await pwRes.json()) as { idToken: string };
+
+    const wrongProvider = await sessionPost({
+      request: new Request('http://127.0.0.1:4173/api/auth/session', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ idToken: passwordToken })
+      }),
+      url: new URL('http://127.0.0.1:4173/api/auth/session'),
+      locals: { familyService: service },
+      cookies: jar.cookies
+    } as unknown as Parameters<typeof sessionPost>[0]);
+
+    expect(wrongProvider.status).toBe(403);
+    expect(await wrongProvider.json()).toMatchObject({ code: 'invalid_provider' });
   });
 });

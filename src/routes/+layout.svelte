@@ -53,7 +53,9 @@
         const result = await lockBoardRequest();
         if (result.ok) {
           await goto(resolve(result.redirectTo as Pathname), { invalidateAll: true });
+          return true;
         }
+        return false;
       }
     });
   });

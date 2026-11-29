@@ -235,3 +235,83 @@ export function parseRgb(color: string): [number, number, number] {
 export function relativeBrightness([r, g, b]: [number, number, number]): number {
   return (r * 299 + g * 587 + b * 114) / 1000;
 }
+
+export async function assertNoFirebaseClientCredentialsPersisted(page: Page): Promise<void> {
+  const persisted = await page.evaluate(async () => {
+    const localAuthKeys = Object.keys(window.localStorage).filter((key) =>
+      key.toLowerCase().includes('firebase')
+    );
+    const sessionAuthKeys = Object.keys(window.sessionStorage).filter((key) =>
+      key.toLowerCase().includes('firebase')
+    );
+
+    const authDbEntries: unknown[] = [];
+    const credentialMatches: string[] = [];
+
+    if (typeof indexedDB !== 'undefined' && typeof indexedDB.databases === 'function') {
+      const dbs = await indexedDB.databases();
+      for (const dbInfo of dbs) {
+        if (!dbInfo.name || !dbInfo.name.toLowerCase().includes('firebase')) {
+          continue;
+        }
+        const entries = await new Promise<Array<{ store: string; value: unknown }>>((resolve) => {
+          const req = indexedDB.open(dbInfo.name!);
+          req.onerror = () => resolve([]);
+          req.onsuccess = () => {
+            const db = req.result;
+            const storeNames = Array.from(db.objectStoreNames);
+            if (storeNames.length === 0) {
+              db.close();
+              resolve([]);
+              return;
+            }
+            const tx = db.transaction(storeNames, 'readonly');
+            const collected: Array<{ store: string; value: unknown }> = [];
+            let pending = storeNames.length;
+            for (const storeName of storeNames) {
+              const allReq = tx.objectStore(storeName).getAll();
+              allReq.onsuccess = () => {
+                for (const value of allReq.result) {
+                  collected.push({ store: storeName, value });
+                }
+                pending -= 1;
+                if (pending === 0) {
+                  db.close();
+                  resolve(collected);
+                }
+              };
+              allReq.onerror = () => {
+                pending -= 1;
+                if (pending === 0) {
+                  db.close();
+                  resolve(collected);
+                }
+              };
+            }
+          };
+        });
+
+        for (const entry of entries) {
+          if (dbInfo.name === 'firebaseLocalStorageDb') {
+            authDbEntries.push(entry);
+          }
+          const serialized = JSON.stringify(entry.value ?? '');
+          if (
+            /stsTokenManager|refreshToken|accessToken|authUser|parent@example\.com|coparent@example\.com/i.test(
+              serialized
+            )
+          ) {
+            credentialMatches.push(`${dbInfo.name}/${entry.store}`);
+          }
+        }
+      }
+    }
+
+    return { localAuthKeys, sessionAuthKeys, authDbEntries, credentialMatches };
+  });
+
+  expect(persisted.localAuthKeys).toEqual([]);
+  expect(persisted.sessionAuthKeys).toEqual([]);
+  expect(persisted.authDbEntries).toEqual([]);
+  expect(persisted.credentialMatches).toEqual([]);
+}

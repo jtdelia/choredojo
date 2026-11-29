@@ -128,6 +128,35 @@ describe('Google ID-token verification and PARENT_EMAILS allowlist (Auth emulato
     });
   });
 
+  it('rejects non-Google sign-in provider tokens even when email is on PARENT_EMAILS', async () => {
+    const { authHost } = getEmulatorConfig();
+    const response = await fetch(
+      `http://${authHost}/identitytoolkit.googleapis.com/v1/accounts:signUp?key=fake-api-key`,
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          email: 'mom@family.org',
+          password: 'password123',
+          returnSecureToken: true
+        })
+      }
+    );
+    expect(response.ok).toBe(true);
+    const { idToken } = (await response.json()) as { idToken: string };
+
+    await expect(
+      verifyParentGoogleIdToken(idToken, {
+        auth: getTestAuth(),
+        allowlist: ['mom@family.org'],
+        requireVerifiedEmail: false
+      })
+    ).rejects.toMatchObject({
+      name: 'ParentAuthError',
+      code: 'invalid_provider'
+    });
+  });
+
   it('rejects empty and malformed ID tokens with invalid_token', async () => {
     await expect(
       verifyParentGoogleIdToken('', {

@@ -1,4 +1,5 @@
 export const BOARD_IDLE_RETURN_MS = 2 * 60 * 1000;
+export const BOARD_IDLE_RETRY_INITIAL_MS = 5 * 1000;
 
 export interface BoardIdleTargetLike {
   addEventListener(type: string, listener: () => void, options?: AddEventListenerOptions): void;
@@ -6,8 +7,9 @@ export interface BoardIdleTargetLike {
 }
 
 export interface StartBoardIdleTimerOptions {
-  onIdle: () => void | Promise<void>;
+  onIdle: () => void | boolean | Promise<void | boolean>;
   timeoutMs?: number;
+  initialRetryMs?: number;
   target?: BoardIdleTargetLike;
 }
 
@@ -16,8 +18,12 @@ const ACTIVITY_EVENTS = ['pointerdown', 'keydown', 'touchstart', 'scroll'] as co
 export function startBoardIdleTimer(options: StartBoardIdleTimerOptions): () => void {
   const target = options.target ?? (typeof window !== 'undefined' ? window : null);
   const timeoutMs = options.timeoutMs ?? BOARD_IDLE_RETURN_MS;
+  const initialRetryMs = Math.min(options.initialRetryMs ?? BOARD_IDLE_RETRY_INITIAL_MS, timeoutMs);
 
   let stopped = false;
+  let inFlight = false;
+  let activityDuringCall = false;
+  let retryDelayMs = initialRetryMs;
   let timer: ReturnType<typeof setTimeout> | null = null;
 
   function clearPending(): void {
@@ -27,7 +33,44 @@ export function startBoardIdleTimer(options: StartBoardIdleTimerOptions): () => 
     }
   }
 
-  function schedule(): void {
+  async function triggerIdle(): Promise<void> {
+    if (stopped || inFlight) {
+      return;
+    }
+
+    inFlight = true;
+    activityDuringCall = false;
+    let succeeded = true;
+
+    try {
+      const result = await options.onIdle();
+      if (result === false) {
+        succeeded = false;
+      }
+    } catch {
+      succeeded = false;
+    } finally {
+      inFlight = false;
+    }
+
+    if (stopped) {
+      return;
+    }
+
+    if (activityDuringCall) {
+      retryDelayMs = initialRetryMs;
+      schedule(timeoutMs);
+      return;
+    }
+
+    if (!succeeded) {
+      const nextDelay = retryDelayMs;
+      retryDelayMs = Math.min(retryDelayMs * 2, timeoutMs);
+      schedule(nextDelay);
+    }
+  }
+
+  function schedule(delayMs: number): void {
     clearPending();
     if (stopped) {
       return;
@@ -35,20 +78,25 @@ export function startBoardIdleTimer(options: StartBoardIdleTimerOptions): () => 
     timer = setTimeout(() => {
       timer = null;
       if (!stopped) {
-        void options.onIdle();
+        void triggerIdle();
       }
-    }, timeoutMs);
+    }, delayMs);
   }
 
   const handleActivity = () => {
-    schedule();
+    retryDelayMs = initialRetryMs;
+    if (inFlight) {
+      activityDuringCall = true;
+      return;
+    }
+    schedule(timeoutMs);
   };
 
   for (const eventName of ACTIVITY_EVENTS) {
     target?.addEventListener(eventName, handleActivity, { passive: true });
   }
 
-  schedule();
+  schedule(timeoutMs);
 
   return () => {
     if (stopped) {

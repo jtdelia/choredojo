@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { formatPinLockoutMessage } from '$lib/pin-lockout';
 import {
   createGoogleIdTokenVerifier,
   generateDeviceLinkCode,
@@ -15,7 +16,6 @@ import {
   type VerifiedParentIdentity
 } from './auth';
 import {
-  ACCENT_COLOR_IDS,
   addLocalDays as shiftLocalDays,
   assertValidAccentColor,
   assertValidAvatar,
@@ -26,7 +26,6 @@ import {
   computeDeviceLinkExpiry,
   computeSessionExpiry,
   createSystemClock,
-  DEFAULT_ACCENT_COLOR,
   DEFAULT_TIMEZONE,
   defaultAvatarFromName,
   evaluateProfileSwitch,
@@ -38,7 +37,6 @@ import {
   isParentEmailAllowed,
   isSessionExpired,
   normalizeEmail,
-  recordFailedPinAttempt,
   resetPinLockout,
   resolveTimeZone,
   toLocalDay,
@@ -185,6 +183,11 @@ export interface ParentSessionContext extends BaseSessionContext {
   lockedKidId: null;
   parentUnlockedAt: null;
   email: string | null;
+  displayName?: string | null;
+}
+
+export interface ResolveSessionOptions {
+  touch?: boolean;
 }
 
 export interface BoardSessionContext extends BaseSessionContext {
@@ -435,8 +438,6 @@ export function createDeviceLinkRateLimiter(
   };
 }
 
-const sharedRuntimeDeviceLinkRateLimiter = createDeviceLinkRateLimiter();
-
 export type FamilyServiceStore = Pick<FamilyStore, 'getFamily'> & Partial<FamilyStore>;
 
 export interface FamilyServiceDependencies {
@@ -456,7 +457,10 @@ export interface FamilyService {
   formatCents(cents: number): string;
 
   signInWithGoogle(idToken: string, options?: GoogleSignInOptions): Promise<GoogleSignInResult>;
-  resolveSession(rawToken: string | null | undefined): Promise<SessionContext | null>;
+  resolveSession(
+    rawToken: string | null | undefined,
+    options?: ResolveSessionOptions
+  ): Promise<SessionContext | null>;
   signOut(rawToken: string | null | undefined): Promise<SignOutResult>;
 
   completeSetup(
@@ -534,19 +538,6 @@ function profileSwitchRejectionMessage(reason: ProfileSwitchRejectionReason): st
       return 'This kid device is locked to another kid profile.';
     default:
       return assertNever(reason);
-  }
-}
-
-function pinLockoutMessage(status: Extract<PinLockoutStatus, { locked: true }>): string {
-  switch (status.reason) {
-    case 'permanent':
-      return 'This profile is locked after too many wrong PIN attempts. Ask a parent to reset the PIN in Family settings.';
-    case 'temporary': {
-      const minutes = Math.max(1, Math.ceil(status.remainingMs / 60_000));
-      return `Too many wrong PIN attempts. Try again in ${minutes} minute${minutes === 1 ? '' : 's'}.`;
-    }
-    default:
-      return assertNever(status);
   }
 }
 
@@ -755,6 +746,17 @@ function sanitizeOptionalLabel(label: string | undefined): string | undefined {
   return trimmed.slice(0, 60);
 }
 
+function sanitizeOptionalDisplayName(displayName: string | null | undefined): string | undefined {
+  if (!displayName) {
+    return undefined;
+  }
+  const trimmed = displayName.trim();
+  if (trimmed.length === 0) {
+    return undefined;
+  }
+  return trimmed.slice(0, MAX_MEMBER_NAME_LENGTH);
+}
+
 function deriveCoParentName(identity: VerifiedParentIdentity): string {
   if (identity.displayName && identity.displayName.trim().length > 0) {
     return identity.displayName.trim().slice(0, MAX_MEMBER_NAME_LENGTH);
@@ -764,16 +766,6 @@ function deriveCoParentName(identity: VerifiedParentIdentity): string {
     return localPart.slice(0, MAX_MEMBER_NAME_LENGTH);
   }
   return 'Parent';
-}
-
-function pickUnusedAccentColor(members: readonly MemberRecord[]): AccentColorId {
-  const used = new Set(members.map((member) => member.color));
-  for (const color of ACCENT_COLOR_IDS) {
-    if (!used.has(color)) {
-      return color;
-    }
-  }
-  return DEFAULT_ACCENT_COLOR;
 }
 
 function toMemberView(record: MemberRecord, now: Date): MemberView {
@@ -839,6 +831,7 @@ function toParentSessionContext(
     activeMemberRole,
     parentUnlockedAt: null,
     email: record.email ?? null,
+    displayName: record.displayName ?? null,
     canAccessParent,
     expiresAt: record.expiresAt,
     lastSeenAt: record.lastSeenAt
@@ -901,7 +894,7 @@ function toKidSessionContext(
 
 export function createFamilyService(deps: FamilyServiceDependencies): FamilyService {
   const fallbackTimezone = resolveTimeZone(deps.defaultTimezone, DEFAULT_TIMEZONE);
-  const deviceLinkRateLimiter = deps.deviceLinkRateLimiter ?? createDeviceLinkRateLimiter();
+  const customDeviceLinkRateLimiter = deps.deviceLinkRateLimiter ?? null;
   const allowlistedParentEmails = resolveAllowlistedParentEmails(deps);
 
   function requireGoogleVerifier(): GoogleIdTokenVerifier {
@@ -943,6 +936,7 @@ export function createFamilyService(deps: FamilyServiceDependencies): FamilyServ
 
     const getMember = requireStoreMethod(deps.store, 'getMember');
     const updateSession = requireStoreMethod(deps.store, 'updateSession');
+    const deleteSession = requireStoreMethod(deps.store, 'deleteSession');
 
     switch (storedSession.kind) {
       case 'kid':
@@ -985,6 +979,14 @@ export function createFamilyService(deps: FamilyServiceDependencies): FamilyServ
           throw new FamilyServiceError(
             'forbidden',
             'Switch back to your parent profile to perform this action.'
+          );
+        }
+        const ownerEmail = active.email ?? storedSession.email ?? null;
+        if (!ownerEmail || !isParentEmailAllowed(ownerEmail, allowlistedParentEmails)) {
+          await deleteSession(storedSession.tokenHash);
+          throw new FamilyServiceError(
+            'unauthenticated',
+            'This Google account is no longer on the family parent allowlist.'
           );
         }
         return { storedSession, actor: active, family };
@@ -1061,36 +1063,31 @@ export function createFamilyService(deps: FamilyServiceDependencies): FamilyServ
       const createSession = requireStoreMethod(deps.store, 'createSession');
       const generated = generateSessionToken();
       const label = sanitizeOptionalLabel(options.label);
+      const displayName = sanitizeOptionalDisplayName(identity.displayName);
 
       let memberId: string | null = null;
       let activeMemberId: string | null = null;
       let activeRole: MemberRole | null = null;
 
       if (family !== null) {
-        const getMemberByEmail = requireStoreMethod(deps.store, 'getMemberByEmail');
-        let parentMember = await getMemberByEmail(normalizedEmail);
-
-        if (parentMember && parentMember.role !== 'parent') {
-          throw new FamilyServiceError(
-            'conflict',
-            'Email address is already associated with a non-parent profile.'
-          );
-        }
-
-        if (!parentMember) {
-          const listMembers = requireStoreMethod(deps.store, 'listMembers');
-          const createMember = requireStoreMethod(deps.store, 'createMember');
-          const existingMembers = await listMembers({ includeArchived: true });
-          const coParentName = deriveCoParentName(identity);
-          parentMember = await createMember({
-            role: 'parent',
-            name: coParentName,
+        const getOrCreateParentByEmail = requireStoreMethod(deps.store, 'getOrCreateParentByEmail');
+        const coParentName = deriveCoParentName(identity);
+        let parentMember: MemberRecord;
+        try {
+          parentMember = await getOrCreateParentByEmail({
             email: normalizedEmail,
-            color: pickUnusedAccentColor(existingMembers),
+            name: coParentName,
             avatar: defaultAvatarFromName(coParentName),
-            pinHash: '',
             createdAt: nowIso
           });
+        } catch (error) {
+          if (error instanceof StoreError && error.code === 'member_email_conflict') {
+            throw new FamilyServiceError(
+              'conflict',
+              'Email address is already associated with a non-parent profile.'
+            );
+          }
+          throw error;
         }
 
         memberId = parentMember.id;
@@ -1111,6 +1108,9 @@ export function createFamilyService(deps: FamilyServiceDependencies): FamilyServ
         createdAt: nowIso,
         email: normalizedEmail
       };
+      if (displayName !== undefined) {
+        sessionInput.displayName = displayName;
+      }
       if (label !== undefined) {
         sessionInput.label = label;
       }
@@ -1125,16 +1125,19 @@ export function createFamilyService(deps: FamilyServiceDependencies): FamilyServ
       };
     },
 
-    async resolveSession(rawToken: string | null | undefined): Promise<SessionContext | null> {
+    async resolveSession(
+      rawToken: string | null | undefined,
+      options: ResolveSessionOptions = {}
+    ): Promise<SessionContext | null> {
       if (typeof rawToken !== 'string' || rawToken.trim().length === 0) {
         return null;
       }
 
+      const touch = options.touch ?? true;
       const getSession = requireStoreMethod(deps.store, 'getSession');
       const deleteSession = requireStoreMethod(deps.store, 'deleteSession');
       const updateSession = requireStoreMethod(deps.store, 'updateSession');
       const getMember = requireStoreMethod(deps.store, 'getMember');
-      const getMemberByEmail = requireStoreMethod(deps.store, 'getMemberByEmail');
 
       const tokenHash = hashSessionToken(rawToken);
       const record = await getSession(tokenHash);
@@ -1144,8 +1147,38 @@ export function createFamilyService(deps: FamilyServiceDependencies): FamilyServ
 
       const now = deps.clock.now();
       if (isSessionExpired(record.expiresAt, now)) {
-        await deleteSession(tokenHash);
+        if (touch) {
+          await deleteSession(tokenHash);
+        }
         return null;
+      }
+
+      if (!touch) {
+        switch (record.kind) {
+          case 'parent': {
+            let ownerEmail = record.email ?? null;
+            if (!ownerEmail && record.memberId !== null) {
+              const owner = await getMember(record.memberId);
+              ownerEmail = owner?.email ?? null;
+            }
+            if (!ownerEmail || !isParentEmailAllowed(ownerEmail, allowlistedParentEmails)) {
+              return null;
+            }
+            const activeRole: MemberRole | null =
+              record.memberId === null
+                ? null
+                : record.activeMemberId === record.memberId
+                  ? 'parent'
+                  : null;
+            return toParentSessionContext(record, activeRole, now);
+          }
+          case 'board':
+            return toBoardSessionContext(record, null, now);
+          case 'kid':
+            return toKidSessionContext(record, record.lockedKidId !== null ? 'kid' : null);
+          default:
+            return assertNever(record.kind);
+        }
       }
 
       const nowIso = now.toISOString();
@@ -1164,6 +1197,11 @@ export function createFamilyService(deps: FamilyServiceDependencies): FamilyServ
               await deleteSession(tokenHash);
               return null;
             }
+            const ownerEmail = owner.email ?? record.email ?? null;
+            if (!ownerEmail || !isParentEmailAllowed(ownerEmail, allowlistedParentEmails)) {
+              await deleteSession(tokenHash);
+              return null;
+            }
             if (record.activeMemberId === null || record.activeMemberId === owner.id) {
               if (record.activeMemberId !== owner.id) {
                 patch.activeMemberId = owner.id;
@@ -1178,34 +1216,39 @@ export function createFamilyService(deps: FamilyServiceDependencies): FamilyServ
                 activeRole = active.role;
               }
             }
-          } else if (record.email) {
-            let matchedParent = await getMemberByEmail(record.email);
-            if (!matchedParent && isParentEmailAllowed(record.email, allowlistedParentEmails)) {
-              const family = await deps.store.getFamily();
-              if (family !== null) {
-                const listMembers = requireStoreMethod(deps.store, 'listMembers');
-                const createMember = requireStoreMethod(deps.store, 'createMember');
-                const existingMembers = await listMembers({ includeArchived: true });
-                const coParentName = deriveCoParentName({
-                  uid: '',
+          } else {
+            if (!record.email || !isParentEmailAllowed(record.email, allowlistedParentEmails)) {
+              await deleteSession(tokenHash);
+              return null;
+            }
+            const family = await deps.store.getFamily();
+            if (family !== null) {
+              const getOrCreateParentByEmail = requireStoreMethod(
+                deps.store,
+                'getOrCreateParentByEmail'
+              );
+              const coParentName = deriveCoParentName({
+                uid: '',
+                email: record.email,
+                displayName: record.displayName ?? null
+              });
+              try {
+                const matchedParent = await getOrCreateParentByEmail({
                   email: record.email,
-                  displayName: null
-                });
-                matchedParent = await createMember({
-                  role: 'parent',
                   name: coParentName,
-                  email: record.email,
-                  color: pickUnusedAccentColor(existingMembers),
                   avatar: defaultAvatarFromName(coParentName),
-                  pinHash: '',
                   createdAt: nowIso
                 });
+                patch.memberId = matchedParent.id;
+                patch.activeMemberId = matchedParent.id;
+                activeRole = matchedParent.role;
+              } catch (error) {
+                if (error instanceof StoreError && error.code === 'member_email_conflict') {
+                  await deleteSession(tokenHash);
+                  return null;
+                }
+                throw error;
               }
-            }
-            if (matchedParent && matchedParent.role === 'parent') {
-              patch.memberId = matchedParent.id;
-              patch.activeMemberId = matchedParent.id;
-              activeRole = matchedParent.role;
             }
           }
 
@@ -1228,6 +1271,7 @@ export function createFamilyService(deps: FamilyServiceDependencies): FamilyServ
                 patch.parentUnlockedAt = null;
               } else {
                 activeRole = 'parent';
+                patch.parentUnlockedAt = nowIso;
               }
             } else {
               activeRole = 'kid';
@@ -1769,32 +1813,37 @@ export function createFamilyService(deps: FamilyServiceDependencies): FamilyServ
         }
       }
 
-      const getDeviceLink = requireStoreMethod(deps.store, 'getDeviceLink');
       const createDeviceLink = requireStoreMethod(deps.store, 'createDeviceLink');
+      const expiresAt = computeDeviceLinkExpiry(now).toISOString();
+      const createdAt = now.toISOString();
 
-      let generated = generateDeviceLinkCode();
-      for (let attempt = 0; attempt < 3; attempt++) {
-        const collision = await getDeviceLink(generated.codeHash);
-        if (!collision) {
-          break;
+      for (let attempt = 0; attempt < 5; attempt++) {
+        const generated = generateDeviceLinkCode();
+        try {
+          await createDeviceLink({
+            codeHash: generated.codeHash,
+            lockedKidId,
+            expiresAt,
+            createdAt,
+            createdBy: actor.id
+          });
+          return {
+            code: generated.code,
+            expiresAt,
+            lockedKidId
+          };
+        } catch (error) {
+          if (error instanceof StoreError && error.code === 'device_link_already_exists') {
+            continue;
+          }
+          throw error;
         }
-        generated = generateDeviceLinkCode();
       }
 
-      const expiresAt = computeDeviceLinkExpiry(now).toISOString();
-      await createDeviceLink({
-        codeHash: generated.codeHash,
-        lockedKidId,
-        expiresAt,
-        createdAt: now.toISOString(),
-        createdBy: actor.id
-      });
-
-      return {
-        code: generated.code,
-        expiresAt,
-        lockedKidId
-      };
+      throw new FamilyServiceError(
+        'conflict',
+        'Could not generate a unique link code. Please try again.'
+      );
     },
 
     async redeemDeviceLinkCode(
@@ -1804,19 +1853,42 @@ export function createFamilyService(deps: FamilyServiceDependencies): FamilyServ
     ): Promise<RedeemDeviceLinkCodeResult> {
       const now = deps.clock.now();
       const rateLimitKey = options.rateLimitKey?.trim() || 'global';
+      const DEVICE_LINK_RATE_LIMIT_SCOPE = 'device_link';
 
-      const rateStatus = deviceLinkRateLimiter.check(rateLimitKey, now);
-      if (!rateStatus.allowed) {
-        throw new FamilyServiceError(
-          'rate_limited',
-          'Too many invalid link code attempts. Please try again later.',
-          { retryAfterMs: rateStatus.retryAfterMs }
-        );
+      if (customDeviceLinkRateLimiter) {
+        const rateStatus = customDeviceLinkRateLimiter.check(rateLimitKey, now);
+        if (!rateStatus.allowed) {
+          throw new FamilyServiceError(
+            'rate_limited',
+            'Too many invalid link code attempts. Please try again later.',
+            { retryAfterMs: rateStatus.retryAfterMs }
+          );
+        }
+      } else {
+        const consumeRateLimitAttempt = requireStoreMethod(deps.store, 'consumeRateLimitAttempt');
+        const rateStatus = await consumeRateLimitAttempt({
+          scope: DEVICE_LINK_RATE_LIMIT_SCOPE,
+          key: rateLimitKey,
+          nowMs: now.getTime(),
+          maxAttempts: DEVICE_LINK_RATE_LIMIT_MAX_ATTEMPTS,
+          windowMs: DEVICE_LINK_RATE_LIMIT_WINDOW_MS
+        });
+        if (!rateStatus.allowed) {
+          throw new FamilyServiceError(
+            'rate_limited',
+            'Too many invalid link code attempts. Please try again later.',
+            { retryAfterMs: rateStatus.retryAfterMs }
+          );
+        }
       }
+
+      const recordCustomFailure = () => {
+        customDeviceLinkRateLimiter?.recordFailure(rateLimitKey, now);
+      };
 
       const normalizedCode = normalizeDeviceLinkCode(code);
       if (!normalizedCode) {
-        deviceLinkRateLimiter.recordFailure(rateLimitKey, now);
+        recordCustomFailure();
         throw new FamilyServiceError('device_link_invalid', 'Link code must be 6 digits.');
       }
 
@@ -1831,7 +1903,7 @@ export function createFamilyService(deps: FamilyServiceDependencies): FamilyServ
         existingLink.usedAt !== null ||
         isSessionExpired(existingLink.expiresAt, now)
       ) {
-        deviceLinkRateLimiter.recordFailure(rateLimitKey, now);
+        recordCustomFailure();
         throw new FamilyServiceError(
           'device_link_invalid',
           'Link code is invalid, already used, or expired.'
@@ -1841,7 +1913,7 @@ export function createFamilyService(deps: FamilyServiceDependencies): FamilyServ
       if (existingLink.lockedKidId !== null) {
         const lockedKid = await getMember(existingLink.lockedKidId);
         if (!lockedKid || lockedKid.role !== 'kid' || lockedKid.archivedAt !== undefined) {
-          deviceLinkRateLimiter.recordFailure(rateLimitKey, now);
+          recordCustomFailure();
           throw new FamilyServiceError('device_link_invalid', 'This link code is no longer valid.');
         }
       }
@@ -1886,7 +1958,7 @@ export function createFamilyService(deps: FamilyServiceDependencies): FamilyServ
             error.code === 'device_link_used' ||
             error.code === 'device_link_expired')
         ) {
-          deviceLinkRateLimiter.recordFailure(rateLimitKey, now);
+          recordCustomFailure();
           throw new FamilyServiceError(
             'device_link_invalid',
             'Link code is invalid, already used, or expired.'
@@ -1895,7 +1967,12 @@ export function createFamilyService(deps: FamilyServiceDependencies): FamilyServ
         throw error;
       }
 
-      deviceLinkRateLimiter.reset(rateLimitKey);
+      if (customDeviceLinkRateLimiter) {
+        customDeviceLinkRateLimiter.reset(rateLimitKey);
+      } else {
+        const resetRateLimit = requireStoreMethod(deps.store, 'resetRateLimit');
+        await resetRateLimit(DEVICE_LINK_RATE_LIMIT_SCOPE, rateLimitKey);
+      }
 
       return {
         token: generated.token,
@@ -1980,6 +2057,7 @@ export function createFamilyService(deps: FamilyServiceDependencies): FamilyServ
 
       const getMember = requireStoreMethod(deps.store, 'getMember');
       const updateMemberPinLockout = requireStoreMethod(deps.store, 'updateMemberPinLockout');
+      const recordMemberPinFailure = requireStoreMethod(deps.store, 'recordMemberPinFailure');
       const updateSession = requireStoreMethod(deps.store, 'updateSession');
 
       const target = await getMember(trimmedTargetId);
@@ -2015,7 +2093,7 @@ export function createFamilyService(deps: FamilyServiceDependencies): FamilyServ
         };
         const currentStatus = getPinLockoutStatus(currentLockoutState, now);
         if (currentStatus.locked) {
-          throw new FamilyServiceError('pin_locked', pinLockoutMessage(currentStatus), {
+          throw new FamilyServiceError('pin_locked', formatPinLockoutMessage(currentStatus), {
             pinLockout: currentStatus
           });
         }
@@ -2036,11 +2114,17 @@ export function createFamilyService(deps: FamilyServiceDependencies): FamilyServ
 
         const matched = await verifyPin(pin, target.pinHash);
         if (!matched) {
-          const nextLockout = recordFailedPinAttempt(currentLockoutState, now);
-          await updateMemberPinLockout(target.id, nextLockout);
-          const nextStatus = getPinLockoutStatus(nextLockout, now);
+          const updatedTarget = await recordMemberPinFailure(target.id, now.toISOString());
+          const nextStatus = getPinLockoutStatus(
+            {
+              pinFails: updatedTarget.pinFails,
+              pinLockedUntil: updatedTarget.pinLockedUntil,
+              pinLockedPermanent: updatedTarget.pinLockedPermanent
+            },
+            now
+          );
           if (nextStatus.locked) {
-            throw new FamilyServiceError('pin_locked', pinLockoutMessage(nextStatus), {
+            throw new FamilyServiceError('pin_locked', formatPinLockoutMessage(nextStatus), {
               pinLockout: nextStatus
             });
           }
@@ -2178,7 +2262,6 @@ export function getFamilyService(env: NodeJS.ProcessEnv = process.env): FamilySe
     clock: createSystemClock(),
     defaultTimezone: env.TZ_DEFAULT,
     googleVerifier,
-    allowlistedParentEmails: googleVerifier.allowlist,
-    deviceLinkRateLimiter: sharedRuntimeDeviceLinkRateLimiter
+    allowlistedParentEmails: googleVerifier.allowlist
   });
 }

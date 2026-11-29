@@ -364,15 +364,18 @@ identitytoolkit_request() {
 
 extract_api_error() {
   local body_file="$1"
+  REDACT_SECRET="$GOOGLE_OAUTH_CLIENT_SECRET" \
   node -e '
     const fs = require("node:fs");
     const raw = fs.readFileSync(process.argv[1], "utf8").trim();
+    const secret = process.env.REDACT_SECRET || "";
+    const sanitize = (text) => (secret ? text.split(secret).join("<redacted>") : text);
     try {
       const parsed = JSON.parse(raw);
       const msg = parsed && parsed.error && typeof parsed.error.message === "string"
         ? parsed.error.message
         : "unexpected API error";
-      process.stdout.write(msg);
+      process.stdout.write(sanitize(msg));
     } catch {
       process.stdout.write("unexpected non-JSON API response");
     }
@@ -721,8 +724,8 @@ if [ "$DRY_RUN" = "1" ]; then
   run_cmd gcloud auth print-access-token
   printf '[dry-run] POST %s (if Identity Platform is not yet initialized)\n' "$ITK_INIT_URL"
   if [ -n "$GOOGLE_OAUTH_CLIENT_ID" ]; then
-    printf '[dry-run] POST/PATCH %s (enabled=true, clientId=%s, clientSecret=<redacted>)\n' \
-      "$ITK_GOOGLE_IDP_URL" "$GOOGLE_OAUTH_CLIENT_ID"
+    printf '[dry-run] POST %s?idpId=google.com (if missing) or PATCH %s?updateMask=enabled,clientId,clientSecret (enabled=true, clientId=%s, clientSecret=<redacted>)\n' \
+      "$ITK_GOOGLE_IDP_COLLECTION_URL" "$ITK_GOOGLE_IDP_URL" "$GOOGLE_OAUTH_CLIENT_ID"
   else
     printf 'Skipping Identity Platform Google provider configuration (GOOGLE_OAUTH_CLIENT_ID and GOOGLE_OAUTH_CLIENT_SECRET are not set).\n'
   fi

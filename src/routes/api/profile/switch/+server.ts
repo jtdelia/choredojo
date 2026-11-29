@@ -1,46 +1,12 @@
 import { json } from '@sveltejs/kit';
 import { defaultDestinationForSession } from '$lib/server/auth';
-import {
-  FamilyServiceError,
-  getFamilyService,
-  type FamilyServiceErrorCode
-} from '$lib/server/family-service';
+import { FamilyServiceError, getFamilyService } from '$lib/server/family-service';
+import { familyServiceErrorToHttpStatus } from '$lib/server/http-errors';
 import type { RequestHandler } from './$types';
 
 const NO_STORE_HEADERS = {
   'Cache-Control': 'no-store'
 } as const;
-
-function assertNever(value: never): never {
-  throw new Error(`Unexpected variant: ${String(value)}`);
-}
-
-function statusForServiceError(code: FamilyServiceErrorCode): number {
-  switch (code) {
-    case 'unauthenticated':
-    case 'invalid_pin':
-    case 'auth_failed':
-      return 401;
-    case 'forbidden':
-    case 'setup_required':
-    case 'setup_already_completed':
-      return 403;
-    case 'not_found':
-      return 404;
-    case 'conflict':
-      return 409;
-    case 'pin_locked':
-      return 423;
-    case 'rate_limited':
-      return 429;
-    case 'validation_error':
-    case 'pin_required':
-    case 'device_link_invalid':
-      return 400;
-    default:
-      return assertNever(code);
-  }
-}
 
 export const POST: RequestHandler = async ({ request, locals }) => {
   if (!locals.session) {
@@ -94,7 +60,10 @@ export const POST: RequestHandler = async ({ request, locals }) => {
             ? { switchRejectionReason: error.switchRejectionReason }
             : {})
         },
-        { status: statusForServiceError(error.code), headers: NO_STORE_HEADERS }
+        {
+          status: familyServiceErrorToHttpStatus(error.code, error.authCode),
+          headers: NO_STORE_HEADERS
+        }
       );
     }
 

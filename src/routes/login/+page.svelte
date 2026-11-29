@@ -5,13 +5,18 @@
   import type { Pathname } from '$app/types';
   import { getApps, initializeApp, type FirebaseApp } from 'firebase/app';
   import {
+    browserPopupRedirectResolver,
     connectAuthEmulator,
     getAuth,
     getRedirectResult,
     GoogleAuthProvider,
+    initializeAuth,
+    inMemoryPersistence,
+    setPersistence,
     signInWithCredential,
     signInWithPopup,
     signInWithRedirect,
+    signOut,
     type Auth
   } from 'firebase/auth';
   import { Button, Separator } from 'bits-ui';
@@ -37,7 +42,7 @@
     );
   }
 
-  function getClientFirebaseAuth(): Auth {
+  async function getClientFirebaseAuth(): Promise<Auth> {
     const config = data.firebaseConfig;
     if (!config.configured) {
       throw new Error('Google sign-in is not configured on this server.');
@@ -61,32 +66,49 @@
         FIREBASE_CLIENT_APP_NAME
       );
 
-    const auth = getAuth(app);
+    let auth: Auth;
+    try {
+      auth = initializeAuth(app, {
+        persistence: inMemoryPersistence,
+        popupRedirectResolver: browserPopupRedirectResolver
+      });
+    } catch {
+      auth = getAuth(app);
+    }
+
     if (config.mode === 'emulator' && !emulatorConnected) {
       connectAuthEmulator(auth, config.emulatorUrl, { disableWarnings: true });
       emulatorConnected = true;
     }
+    await setPersistence(auth, inMemoryPersistence);
     return auth;
   }
 
-  async function exchangeIdTokenForSession(idToken: string): Promise<void> {
-    const response = await fetch('/api/auth/session', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ idToken })
-    });
+  async function exchangeIdTokenForSession(auth: Auth, idToken: string): Promise<void> {
+    let redirectTo: string;
+    try {
+      const response = await fetch('/api/auth/session', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ idToken })
+      });
 
-    const payload = (await response.json().catch(() => ({}))) as {
-      ok?: boolean;
-      redirectTo?: string;
-      error?: string;
-    };
+      const payload = (await response.json().catch(() => ({}))) as {
+        ok?: boolean;
+        redirectTo?: string;
+        error?: string;
+      };
 
-    if (!response.ok) {
-      throw new Error(payload.error || 'Could not sign in with that Google account.');
+      if (!response.ok) {
+        throw new Error(payload.error || 'Could not sign in with that Google account.');
+      }
+
+      redirectTo = payload.redirectTo || '/manage/approve';
+    } finally {
+      await signOut(auth).catch(() => {});
     }
 
-    await goto(resolve((payload.redirectTo || '/manage/approve') as Pathname), {
+    await goto(resolve(redirectTo as Pathname), {
       invalidateAll: true
     });
   }
@@ -100,7 +122,7 @@
     errorMessage = null;
 
     try {
-      const auth = getClientFirebaseAuth();
+      const auth = await getClientFirebaseAuth();
       const provider = new GoogleAuthProvider();
       provider.setCustomParameters({ prompt: 'select_account' });
 
@@ -112,8 +134,9 @@
       try {
         const credential = await signInWithPopup(auth, provider);
         const idToken = await credential.user.getIdToken();
-        await exchangeIdTokenForSession(idToken);
+        await exchangeIdTokenForSession(auth, idToken);
       } catch (popupError) {
+        await signOut(auth).catch(() => {});
         const code =
           typeof popupError === 'object' && popupError !== null && 'code' in popupError
             ? String((popupError as { code: unknown }).code)
@@ -155,7 +178,7 @@
     errorMessage = null;
 
     try {
-      const auth = getClientFirebaseAuth();
+      const auth = await getClientFirebaseAuth();
       const credential = GoogleAuthProvider.credential(
         JSON.stringify({
           sub: `google-${email.toLowerCase()}`,
@@ -164,9 +187,15 @@
           name: emulatorName.trim() || email.split('@')[0] || 'Parent'
         })
       );
-      const signedIn = await signInWithCredential(auth, credential);
-      const idToken = await signedIn.user.getIdToken();
-      await exchangeIdTokenForSession(idToken);
+      let idToken: string;
+      try {
+        const signedIn = await signInWithCredential(auth, credential);
+        idToken = await signedIn.user.getIdToken();
+      } catch (credError) {
+        await signOut(auth).catch(() => {});
+        throw credError;
+      }
+      await exchangeIdTokenForSession(auth, idToken);
     } catch (error) {
       errorMessage =
         error instanceof Error ? error.message : 'Unable to complete emulator sign-in.';
@@ -181,15 +210,19 @@
     }
 
     void (async () => {
+      let auth: Auth | null = null;
       try {
-        const auth = getClientFirebaseAuth();
+        auth = await getClientFirebaseAuth();
         const redirectResult = await getRedirectResult(auth);
         if (redirectResult) {
           busy = true;
           const idToken = await redirectResult.user.getIdToken();
-          await exchangeIdTokenForSession(idToken);
+          await exchangeIdTokenForSession(auth, idToken);
         }
       } catch (error) {
+        if (auth) {
+          await signOut(auth).catch(() => {});
+        }
         errorMessage = error instanceof Error ? error.message : 'Unable to finish Google sign-in.';
       } finally {
         busy = false;

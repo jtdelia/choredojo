@@ -3,6 +3,11 @@
   import { resolve } from '$app/paths';
   import type { Pathname } from '$app/types';
   import { Button, Dialog } from 'bits-ui';
+  import {
+    formatPinLockoutMessage,
+    getLivePinLockoutRemainingMs,
+    isPinLockoutActiveAt
+  } from '$lib/pin-lockout';
   import { switchProfileRequest } from '$lib/profile-actions';
   import type { ClientPinLockout, ClientProfile } from '$lib/types';
   import MemberAvatar from './MemberAvatar.svelte';
@@ -18,36 +23,80 @@
   let pin = $state('');
   let busy = $state(false);
   let errorMessage = $state<string | null>(null);
+  let errorIsLockout = $state(false);
   let lockoutOverride = $state<ClientPinLockout | null>(null);
+  let nowMs = $state(Date.now());
 
   const effectiveLockout = $derived(lockoutOverride ?? profile?.pinLockout ?? null);
-  const isLocked = $derived(effectiveLockout?.locked === true);
+  const liveRemainingMs = $derived(getLivePinLockoutRemainingMs(effectiveLockout, nowMs));
+  const isLocked = $derived(isPinLockoutActiveAt(effectiveLockout, nowMs));
+  const liveLockoutBanner = $derived.by(() => {
+    if (!isLocked || !effectiveLockout?.locked) {
+      return null;
+    }
+    return effectiveLockout.reason === 'temporary'
+      ? formatPinLockoutMessage(effectiveLockout, liveRemainingMs)
+      : formatPinLockoutMessage(effectiveLockout);
+  });
 
   $effect(() => {
     if (!open) {
       pin = '';
       errorMessage = null;
+      errorIsLockout = false;
       lockoutOverride = null;
       busy = false;
+    } else {
+      nowMs = Date.now();
     }
   });
 
-  function assertNever(value: never): never {
-    throw new Error(`Unexpected variant: ${String(value)}`);
-  }
-
-  function formatLockoutText(lockout: Extract<ClientPinLockout, { locked: true }>): string {
-    switch (lockout.reason) {
-      case 'permanent':
-        return 'This profile is locked after too many wrong PIN attempts. Ask a parent to reset the PIN in Family settings.';
-      case 'temporary': {
-        const minutes = Math.max(1, Math.ceil(lockout.remainingMs / 60_000));
-        return `Too many wrong PIN attempts. Try again in ${minutes} minute${minutes === 1 ? '' : 's'}.`;
-      }
-      default:
-        return assertNever(lockout);
+  $effect(() => {
+    if (
+      !open ||
+      !effectiveLockout ||
+      !effectiveLockout.locked ||
+      effectiveLockout.reason !== 'temporary'
+    ) {
+      return;
     }
-  }
+
+    const currentNow = Date.now();
+    nowMs = currentNow;
+    const remaining = getLivePinLockoutRemainingMs(effectiveLockout, currentNow);
+    if (remaining <= 0) {
+      if (errorIsLockout) {
+        errorMessage = null;
+        errorIsLockout = false;
+      }
+      return;
+    }
+
+    const interval = setInterval(() => {
+      const tick = Date.now();
+      nowMs = tick;
+      if (getLivePinLockoutRemainingMs(effectiveLockout, tick) <= 0) {
+        clearInterval(interval);
+        if (errorIsLockout) {
+          errorMessage = null;
+          errorIsLockout = false;
+        }
+      }
+    }, 1000);
+
+    const expiryTimer = setTimeout(() => {
+      nowMs = Date.now();
+      if (errorIsLockout) {
+        errorMessage = null;
+        errorIsLockout = false;
+      }
+    }, remaining + 25);
+
+    return () => {
+      clearInterval(interval);
+      clearTimeout(expiryTimer);
+    };
+  });
 
   function appendDigit(digit: string): void {
     if (busy || isLocked || pin.length >= 8) {
@@ -55,6 +104,7 @@
     }
     pin = `${pin}${digit}`;
     errorMessage = null;
+    errorIsLockout = false;
   }
 
   function handleBackspace(): void {
@@ -73,11 +123,13 @@
     const cleaned = pin.trim();
     if (!/^\d{4,8}$/.test(cleaned)) {
       errorMessage = 'Enter a 4 to 8 digit PIN.';
+      errorIsLockout = false;
       return;
     }
 
     busy = true;
     errorMessage = null;
+    errorIsLockout = false;
 
     const result = await switchProfileRequest(profile.id, cleaned);
     busy = false;
@@ -90,18 +142,22 @@
     }
 
     pin = '';
+    nowMs = Date.now();
     if (result.pinLockout) {
       lockoutOverride = result.pinLockout;
     }
 
     if (result.pinLockout?.locked) {
-      errorMessage = formatLockoutText(result.pinLockout);
+      errorIsLockout = true;
+      errorMessage = formatPinLockoutMessage(result.pinLockout);
     } else if (result.code === 'invalid_pin' && result.pinLockout && !result.pinLockout.locked) {
       const nextThreshold =
         result.pinLockout.attempts < 5 ? 5 : result.pinLockout.attempts < 10 ? 10 : 15;
       const left = Math.max(1, nextThreshold - result.pinLockout.attempts);
+      errorIsLockout = false;
       errorMessage = `Incorrect PIN. ${left} attempt${left === 1 ? '' : 's'} remaining before lockout.`;
     } else {
+      errorIsLockout = false;
       errorMessage = result.error;
     }
   }
@@ -144,19 +200,19 @@
           </Dialog.Close>
         </div>
 
-        {#if errorMessage}
+        {#if liveLockoutBanner}
+          <div
+            role="alert"
+            class="mt-4 rounded-xl border border-status-danger/30 bg-status-danger-soft px-3.5 py-3 text-sm font-medium text-status-danger"
+          >
+            {liveLockoutBanner}
+          </div>
+        {:else if errorMessage}
           <div
             role="alert"
             class="mt-4 rounded-xl border border-status-danger/30 bg-status-danger-soft px-3.5 py-3 text-sm font-medium text-status-danger"
           >
             {errorMessage}
-          </div>
-        {:else if isLocked && effectiveLockout?.locked}
-          <div
-            role="alert"
-            class="mt-4 rounded-xl border border-status-danger/30 bg-status-danger-soft px-3.5 py-3 text-sm font-medium text-status-danger"
-          >
-            {formatLockoutText(effectiveLockout)}
           </div>
         {/if}
 

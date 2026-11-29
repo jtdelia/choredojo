@@ -1,6 +1,7 @@
 import type { SessionContext } from '$lib/server/family-service';
 
 export type RouteCategory =
+  | 'invalid'
   | 'bypass'
   | 'auth_api'
   | 'landing'
@@ -17,7 +18,7 @@ export type RouteCategory =
 export type RouteAccessDecision =
   | { action: 'allow' }
   | { action: 'redirect'; status: 303; location: string }
-  | { action: 'deny'; status: 401 | 403; message: string };
+  | { action: 'deny'; status: 400 | 401 | 403; message: string };
 
 export interface EvaluateRouteAccessInput {
   pathname: string;
@@ -30,11 +31,34 @@ function assertNever(value: never): never {
   throw new Error(`Unexpected variant: ${String(value)}`);
 }
 
-function normalizePathname(pathname: string): string {
-  if (pathname.length > 1 && pathname.endsWith('/')) {
-    return pathname.slice(0, -1);
+export function normalizePathname(rawPathname: string): string | null {
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(rawPathname);
+  } catch {
+    return null;
   }
-  return pathname;
+
+  if (decoded.includes('\0')) {
+    return null;
+  }
+
+  const collapsed = decoded.replace(/\/{2,}/g, '/');
+  const rawSegments = collapsed.split('/');
+  const resolved: string[] = [];
+
+  for (const segment of rawSegments) {
+    if (segment === '' || segment === '.') {
+      continue;
+    }
+    if (segment === '..') {
+      resolved.pop();
+      continue;
+    }
+    resolved.push(segment);
+  }
+
+  return `/${resolved.join('/')}`;
 }
 
 function matchesPrefix(pathname: string, prefix: string): boolean {
@@ -43,6 +67,9 @@ function matchesPrefix(pathname: string, prefix: string): boolean {
 
 export function classifyRoute(rawPathname: string): RouteCategory {
   const pathname = normalizePathname(rawPathname);
+  if (pathname === null) {
+    return 'invalid';
+  }
 
   if (
     pathname === '/healthz' ||
@@ -127,6 +154,15 @@ export function isReadMethod(method: string): boolean {
   return upper === 'GET' || upper === 'HEAD';
 }
 
+export function isSafeHttpMethod(method: string): boolean {
+  const upper = method.toUpperCase();
+  return upper === 'GET' || upper === 'HEAD' || upper === 'OPTIONS';
+}
+
+export function isRevisionPollRequest(rawPathname: string, method: string): boolean {
+  return isReadMethod(method) && normalizePathname(rawPathname) === '/api/rev';
+}
+
 export function isSecureRequest(url: URL, headers: Headers): boolean {
   if (url.protocol === 'https:') {
     return true;
@@ -138,11 +174,71 @@ export function isSecureRequest(url: URL, headers: Headers): boolean {
   return forwardedProto.split(',')[0]?.trim().toLowerCase() === 'https';
 }
 
+function getAllowedOrigins(url: URL, headers: Headers): Set<string> {
+  const allowed = new Set<string>([url.origin]);
+  const scheme = isSecureRequest(url, headers) ? 'https:' : url.protocol;
+  const forwardedHost = headers.get('x-forwarded-host')?.split(',')[0]?.trim();
+  const host = forwardedHost || headers.get('host')?.trim() || url.host;
+  if (host) {
+    allowed.add(`${scheme}//${host}`);
+  }
+  return allowed;
+}
+
+function isLikelyBrowserUserAgent(userAgent: string | null): boolean {
+  if (!userAgent) {
+    return false;
+  }
+  return /\b(Mozilla|Chrome|Safari|Firefox|Edg|Opera|WebKit)\b/i.test(userAgent);
+}
+
+export function isSameOriginApiMutation(url: URL, method: string, headers: Headers): boolean {
+  if (isSafeHttpMethod(method)) {
+    return true;
+  }
+
+  const allowedOrigins = getAllowedOrigins(url, headers);
+  const origin = headers.get('origin')?.trim() ?? null;
+  const fetchSite = headers.get('sec-fetch-site')?.trim().toLowerCase() ?? null;
+  const referer = headers.get('referer')?.trim() ?? null;
+
+  if (origin !== null && origin.length > 0) {
+    if (origin === 'null' || !allowedOrigins.has(origin)) {
+      return false;
+    }
+    if (fetchSite !== null && fetchSite !== 'same-origin' && fetchSite !== 'none') {
+      return false;
+    }
+    return true;
+  }
+
+  if (fetchSite !== null && fetchSite.length > 0) {
+    return fetchSite === 'same-origin';
+  }
+
+  if (referer !== null && referer.length > 0) {
+    try {
+      return allowedOrigins.has(new URL(referer).origin);
+    } catch {
+      return false;
+    }
+  }
+
+  if (isLikelyBrowserUserAgent(headers.get('user-agent'))) {
+    return false;
+  }
+
+  return true;
+}
+
 export function evaluateRouteAccess(input: EvaluateRouteAccessInput): RouteAccessDecision {
   const category = classifyRoute(input.pathname);
   const read = isReadMethod(input.method);
 
   switch (category) {
+    case 'invalid':
+      return { action: 'deny', status: 400, message: 'Malformed request path.' };
+
     case 'bypass':
     case 'auth_api':
     case 'join':

@@ -1,42 +1,21 @@
 import { json } from '@sveltejs/kit';
-import {
-  FamilyServiceError,
-  getFamilyService,
-  type FamilyServiceErrorCode
-} from '$lib/server/family-service';
+import { FamilyServiceError, getFamilyService } from '$lib/server/family-service';
+import { familyServiceErrorToHttpStatus } from '$lib/server/http-errors';
 import type { RequestHandler } from './$types';
 
 const EXPORT_FILENAME = 'choredojo-family-export.json';
 
-function assertNever(value: never): never {
-  throw new Error(`Unexpected variant: ${String(value)}`);
-}
-
-function statusForServiceError(code: FamilyServiceErrorCode): number {
-  switch (code) {
-    case 'unauthenticated':
-    case 'auth_failed':
-      return 401;
-    case 'forbidden':
-    case 'setup_required':
-      return 403;
-    case 'not_found':
-      return 404;
-    case 'conflict':
-    case 'setup_already_completed':
-      return 409;
-    case 'pin_locked':
-      return 423;
-    case 'rate_limited':
-      return 429;
-    case 'validation_error':
-    case 'invalid_pin':
-    case 'pin_required':
-    case 'device_link_invalid':
-      return 400;
-    default:
-      return assertNever(code);
+function safeErrorCode(error: unknown): string {
+  if (typeof error === 'object' && error !== null && 'code' in error) {
+    const code = (error as { code: unknown }).code;
+    if (typeof code === 'string' || typeof code === 'number') {
+      return String(code);
+    }
   }
+  if (error instanceof Error && error.name) {
+    return error.name;
+  }
+  return 'unknown';
 }
 
 export const GET: RequestHandler = async ({ locals }) => {
@@ -57,16 +36,13 @@ export const GET: RequestHandler = async ({ locals }) => {
       return json(
         { error: error.message, code: error.code },
         {
-          status: statusForServiceError(error.code),
+          status: familyServiceErrorToHttpStatus(error.code, error.authCode),
           headers: { 'Cache-Control': 'no-store' }
         }
       );
     }
 
-    console.error(
-      'Family export failed:',
-      error instanceof Error ? error.message : 'Unknown error'
-    );
+    console.error('Family export failed', { code: safeErrorCode(error) });
     return json(
       { error: 'Unable to export family data right now.' },
       {

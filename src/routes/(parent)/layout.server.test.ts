@@ -1,10 +1,12 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { parseLocalDay } from '$lib/server/domain';
 import type {
   BoardSessionContext,
+  FamilyService,
   FamilyStatus,
   KidSessionContext,
-  ParentSessionContext
+  ParentSessionContext,
+  PendingApprovalsCount
 } from '$lib/server/family-service';
 import { load } from './+layout.server';
 
@@ -62,6 +64,14 @@ const LOCKED_BOARD_SESSION: BoardSessionContext = {
   lastSeenAt: '2026-06-15T00:00:00.000Z'
 };
 
+function makeStubFamilyService(
+  pendingCount: PendingApprovalsCount = { total: 0, completions: 0, requests: 0, cashouts: 0 }
+): FamilyService {
+  return {
+    getPendingApprovalsCount: vi.fn(async () => pendingCount)
+  } as unknown as FamilyService;
+}
+
 function callLayoutLoad(locals: App.Locals) {
   return load({ locals } as Parameters<typeof load>[0]);
 }
@@ -109,22 +119,42 @@ describe('(parent)/+layout.server.ts defense-in-depth guard', () => {
     ).rejects.toMatchObject({ status: 303, location: '/board' });
   });
 
-  it('allows active parent sessions and unlocked board parent sessions', async () => {
-    await expect(
-      callLayoutLoad({ session: PARENT_SESSION, familyStatus: READY_FAMILY_STATUS })
-    ).resolves.toEqual({});
-
+  it('allows active parent sessions and unlocked board parent sessions and exposes pendingApprovalsCount', async () => {
+    const parentService = makeStubFamilyService({
+      total: 4,
+      completions: 3,
+      requests: 1,
+      cashouts: 0
+    });
     await expect(
       callLayoutLoad({
-        session: {
-          ...LOCKED_BOARD_SESSION,
-          activeMemberId: 'parent-1',
-          activeMemberRole: 'parent',
-          parentUnlockedAt: '2026-06-15T18:00:00.000Z',
-          canAccessParent: true
-        },
-        familyStatus: READY_FAMILY_STATUS
+        session: PARENT_SESSION,
+        familyStatus: READY_FAMILY_STATUS,
+        familyService: parentService
       })
-    ).resolves.toEqual({});
+    ).resolves.toEqual({ pendingApprovalsCount: 4 });
+    expect(parentService.getPendingApprovalsCount).toHaveBeenCalledWith(PARENT_SESSION);
+
+    const boardParentSession: BoardSessionContext = {
+      ...LOCKED_BOARD_SESSION,
+      activeMemberId: 'parent-1',
+      activeMemberRole: 'parent',
+      parentUnlockedAt: '2026-06-15T18:00:00.000Z',
+      canAccessParent: true
+    };
+    const boardService = makeStubFamilyService({
+      total: 0,
+      completions: 0,
+      requests: 0,
+      cashouts: 0
+    });
+    await expect(
+      callLayoutLoad({
+        session: boardParentSession,
+        familyStatus: READY_FAMILY_STATUS,
+        familyService: boardService
+      })
+    ).resolves.toEqual({ pendingApprovalsCount: 0 });
+    expect(boardService.getPendingApprovalsCount).toHaveBeenCalledWith(boardParentSession);
   });
 });

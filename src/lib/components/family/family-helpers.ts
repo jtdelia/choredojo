@@ -1,4 +1,5 @@
 import type { AccentColorId } from '$lib/appearance';
+import { formatLockoutMinutes } from '$lib/pin-lockout';
 import type { ClientMemberRole, ClientPinLockout, ClientSessionKind } from '$lib/types';
 
 export interface FamilyMemberView {
@@ -180,7 +181,7 @@ export function formatPinStatus(member: {
           label: `PIN permanently locked (${member.pinLockout.attempts} failed attempts) · Reset PIN to unlock`
         };
       case 'temporary': {
-        const minutes = Math.max(1, Math.ceil(member.pinLockout.remainingMs / 60_000));
+        const minutes = formatLockoutMinutes(member.pinLockout.remainingMs);
         return {
           tone: 'danger',
           label: `PIN locked (${minutes} min left · ${member.pinLockout.attempts} failed attempts)`

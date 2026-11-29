@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import {
+  assertNoFirebaseClientCredentialsPersisted,
   completeFirstRunSetup,
   createKidLinkCode,
   expectNoHorizontalOverflow,
@@ -13,7 +14,15 @@ test.beforeEach(async () => {
 });
 
 async function assertKidBlockedFromParentRoutes(kidPage: Page): Promise<void> {
-  for (const parentPath of ['/family', '/manage/approve', '/manage/chores', '/setup']) {
+  for (const parentPath of [
+    '/family',
+    '/%66amily',
+    '/manage/approve',
+    '/%6danage/approve',
+    '/manage/chores',
+    '/setup',
+    '/%73etup'
+  ]) {
     await kidPage.goto(parentPath);
     await kidPage.waitForURL('**/home');
     await expect(kidPage.getByRole('heading', { level: 1, name: 'Family settings' })).toHaveCount(
@@ -43,6 +52,7 @@ test('unlocked kid link code links a second device and blocks all parent routes 
   page
 }) => {
   await completeFirstRunSetup(page);
+  await assertNoFirebaseClientCredentialsPersisted(page);
 
   const unlockedCode = await createKidLinkCode(page);
   await expect(page.getByText(/Unlocked \(any kid profile\)/i)).toBeVisible();

@@ -3,8 +3,12 @@ import {
   classifyRoute,
   evaluateRouteAccess,
   getClearSessionCookieOptions,
+  getSessionCookieOptions,
+  isRevisionPollRequest,
+  isSameOriginApiMutation,
   isSecureRequest,
   serializeClearSessionCookie,
+  serializeSessionCookie,
   SESSION_COOKIE_NAME,
   type RouteAccessDecision
 } from '$lib/server/auth';
@@ -14,21 +18,21 @@ function assertNever(value: never): never {
   throw new Error(`Unexpected variant: ${String(value)}`);
 }
 
-function createEarlyHeaders(clearCookieHeader: string | null): Headers {
+function createEarlyHeaders(setCookieHeader: string | null): Headers {
   const headers = new Headers({
     'Cache-Control': 'no-store'
   });
-  if (clearCookieHeader) {
-    headers.append('Set-Cookie', clearCookieHeader);
+  if (setCookieHeader) {
+    headers.append('Set-Cookie', setCookieHeader);
   }
   return headers;
 }
 
 function respondForGuardDecision(
   decision: Exclude<RouteAccessDecision, { action: 'allow' }>,
-  clearCookieHeader: string | null
+  setCookieHeader: string | null
 ): Response {
-  const headers = createEarlyHeaders(clearCookieHeader);
+  const headers = createEarlyHeaders(setCookieHeader);
 
   switch (decision.action) {
     case 'redirect':
@@ -55,11 +59,34 @@ export const handle: Handle = async ({ event, resolve }) => {
   event.locals.familyService = familyService;
 
   const category = classifyRoute(event.url.pathname);
+  if (category === 'invalid') {
+    event.locals.session = null;
+    event.locals.rawSessionToken = null;
+    event.locals.familyStatus = null;
+    return respondForGuardDecision(
+      { action: 'deny', status: 400, message: 'Malformed request path.' },
+      null
+    );
+  }
+
   if (category === 'bypass') {
     event.locals.session = null;
     event.locals.rawSessionToken = null;
     event.locals.familyStatus = null;
     return resolve(event);
+  }
+
+  if (
+    (category === 'auth_api' || category === 'authenticated_api') &&
+    !isSameOriginApiMutation(event.url, event.request.method, event.request.headers)
+  ) {
+    event.locals.session = null;
+    event.locals.rawSessionToken = null;
+    event.locals.familyStatus = null;
+    return respondForGuardDecision(
+      { action: 'deny', status: 403, message: 'Cross-origin request forbidden.' },
+      null
+    );
   }
 
   const rawSessionToken = event.cookies.get(SESSION_COOKIE_NAME) ?? null;
@@ -72,19 +99,29 @@ export const handle: Handle = async ({ event, resolve }) => {
   }
 
   const secureCookie = isSecureRequest(event.url, event.request.headers);
-  let clearCookieHeader: string | null = null;
+  const isRevPoll = isRevisionPollRequest(event.url.pathname, event.request.method);
+  let earlyCookieHeader: string | null = null;
   let session = null;
 
   if (rawSessionToken) {
-    session = await familyService.resolveSession(rawSessionToken);
+    session = await familyService.resolveSession(rawSessionToken, {
+      touch: !isRevPoll
+    });
     if (!session) {
       event.cookies.set(
         SESSION_COOKIE_NAME,
         '',
         getClearSessionCookieOptions({ secure: secureCookie })
       );
-      clearCookieHeader = serializeClearSessionCookie({ secure: secureCookie });
+      earlyCookieHeader = serializeClearSessionCookie({ secure: secureCookie });
       event.locals.rawSessionToken = null;
+    } else if (!isRevPoll) {
+      event.cookies.set(
+        SESSION_COOKIE_NAME,
+        rawSessionToken,
+        getSessionCookieOptions({ secure: secureCookie })
+      );
+      earlyCookieHeader = serializeSessionCookie(rawSessionToken, { secure: secureCookie });
     }
   }
   event.locals.session = session;
@@ -99,7 +136,7 @@ export const handle: Handle = async ({ event, resolve }) => {
       setupNeeded: false
     });
     if (decision.action !== 'allow') {
-      return respondForGuardDecision(decision, clearCookieHeader);
+      return respondForGuardDecision(decision, earlyCookieHeader);
     }
     return resolve(event);
   }
@@ -114,7 +151,7 @@ export const handle: Handle = async ({ event, resolve }) => {
       setupNeeded: false
     });
     if (decision.action !== 'allow') {
-      return respondForGuardDecision(decision, clearCookieHeader);
+      return respondForGuardDecision(decision, earlyCookieHeader);
     }
     return resolve(event);
   }
@@ -130,7 +167,7 @@ export const handle: Handle = async ({ event, resolve }) => {
   });
 
   if (decision.action !== 'allow') {
-    return respondForGuardDecision(decision, clearCookieHeader);
+    return respondForGuardDecision(decision, earlyCookieHeader);
   }
 
   return resolve(event);

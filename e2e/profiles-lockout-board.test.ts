@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test';
 import {
+  assertNoFirebaseClientCredentialsPersisted,
   completeFirstRunSetup,
   createKidLinkCode,
   expectNoHorizontalOverflow,
@@ -113,6 +114,7 @@ test('marking a device as a Family board replaces the parent session and require
 
   // Replaces parent session and opens /board
   await page.waitForURL('**/board');
+  await assertNoFirebaseClientCredentialsPersisted(page);
   await expect(page.getByText('Family board', { exact: true })).toBeVisible();
   await expect(page.getByRole('heading', { level: 1, name: 'The Tanaka Family' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Open Riley' })).toBeVisible();

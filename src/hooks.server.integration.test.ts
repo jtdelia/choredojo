@@ -71,17 +71,18 @@ function runHandle(params: {
   pathname: string;
   method?: string;
   cookieToken?: string | null;
+  headers?: Record<string, string>;
 }): Promise<{
   response: Response;
   resolved: boolean;
   locals: App.Locals;
-  cookiesSet: Array<{ name: string; value: string }>;
+  cookiesSet: Array<{ name: string; value: string; options?: Record<string, unknown> }>;
 }> {
   const url = new URL(params.pathname, 'http://127.0.0.1:4173');
   const method = params.method ?? 'GET';
-  const request = new Request(url, { method });
+  const request = new Request(url, { method, headers: params.headers });
   const locals: App.Locals = { familyService: params.service };
-  const cookiesSet: Array<{ name: string; value: string }> = [];
+  const cookiesSet: Array<{ name: string; value: string; options?: Record<string, unknown> }> = [];
 
   const cookies = {
     get(name: string) {
@@ -90,8 +91,8 @@ function runHandle(params: {
       }
       return undefined;
     },
-    set(name: string, value: string) {
-      cookiesSet.push({ name, value });
+    set(name: string, value: string, options?: Record<string, unknown>) {
+      cookiesSet.push({ name, value, options });
     },
     delete(name: string) {
       cookiesSet.push({ name, value: '' });
@@ -288,5 +289,147 @@ describe('src/hooks.server.ts (integration against emulators)', () => {
     const res = await runHandle({ service, pathname: '/healthz' });
     expect(res.resolved).toBe(true);
     expect(res.locals.familyService).toBe(service);
+  });
+
+  it('blocks percent-encoded parent/setup routes and rejects malformed encodings with 400', async () => {
+    const { service } = createHarness();
+    const idToken = await issueEmulatorGoogleIdToken('mom@example.com');
+    const signIn = await service.signInWithGoogle(idToken);
+    const setup = await service.completeSetup(signIn.session, {
+      familyName: 'The Dojos',
+      timezone: 'America/Los_Angeles',
+      parent: { name: 'Alex', color: 'ember', avatar: 'A', pin: '1234' },
+      kids: [{ name: 'Riley', color: 'ocean', avatar: 'R', pin: '2468' }]
+    });
+
+    const link = await service.createDeviceLinkCode(setup.session, {
+      lockedKidId: setup.kids[0].id
+    });
+    const kidDevice = await service.redeemDeviceLinkCode(link.code);
+
+    for (const encodedPath of ['/%66amily', '/%6danage/approve', '/%73etup']) {
+      const unauth = await runHandle({ service, pathname: encodedPath });
+      expect(unauth.resolved).toBe(false);
+      expect(unauth.response.status).toBe(303);
+      expect(unauth.response.headers.get('location')).toBe('/login');
+
+      const kidGet = await runHandle({
+        service,
+        pathname: encodedPath,
+        cookieToken: kidDevice.token
+      });
+      expect(kidGet.resolved).toBe(false);
+      expect(kidGet.response.status).toBe(303);
+      expect(kidGet.response.headers.get('location')).toBe('/home');
+
+      const kidPost = await runHandle({
+        service,
+        pathname: encodedPath,
+        method: 'POST',
+        cookieToken: kidDevice.token
+      });
+      expect(kidPost.resolved).toBe(false);
+      expect(kidPost.response.status).toBe(403);
+    }
+
+    const encodedExport = await runHandle({
+      service,
+      pathname: '/%66amily/%65xport',
+      cookieToken: kidDevice.token
+    });
+    expect(encodedExport.resolved).toBe(false);
+    expect(encodedExport.response.status).toBe(403);
+
+    const malformed = await runHandle({ service, pathname: '/%ZZ' });
+    expect(malformed.resolved).toBe(false);
+    expect(malformed.response.status).toBe(400);
+  });
+
+  it('rejects cross-origin POST mutations to /api/* with 403 and allows same-origin requests', async () => {
+    const { service } = createHarness();
+    const idToken = await issueEmulatorGoogleIdToken('mom@example.com');
+    const signIn = await service.signInWithGoogle(idToken);
+
+    for (const apiPath of [
+      '/api/auth/logout',
+      '/api/auth/session',
+      '/api/profile/lock-board',
+      '/api/profile/switch'
+    ]) {
+      const crossOrigin = await runHandle({
+        service,
+        pathname: apiPath,
+        method: 'POST',
+        cookieToken: signIn.token,
+        headers: {
+          origin: 'https://evil.example',
+          'sec-fetch-site': 'cross-site'
+        }
+      });
+      expect(crossOrigin.resolved).toBe(false);
+      expect(crossOrigin.response.status).toBe(403);
+
+      const missingOriginBrowser = await runHandle({
+        service,
+        pathname: apiPath,
+        method: 'POST',
+        cookieToken: signIn.token,
+        headers: {
+          'user-agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)'
+        }
+      });
+      expect(missingOriginBrowser.resolved).toBe(false);
+      expect(missingOriginBrowser.response.status).toBe(403);
+
+      const sameOrigin = await runHandle({
+        service,
+        pathname: apiPath,
+        method: 'POST',
+        cookieToken: signIn.token,
+        headers: {
+          origin: 'http://127.0.0.1:4173',
+          'sec-fetch-site': 'same-origin'
+        }
+      });
+      expect(sameOrigin.resolved).toBe(true);
+    }
+  });
+
+  it('slides the 90-day session cookie on authenticated non-/api/rev requests but not on GET /api/rev', async () => {
+    const { service } = createHarness();
+    const idToken = await issueEmulatorGoogleIdToken('mom@example.com');
+    const signIn = await service.signInWithGoogle(idToken);
+    await service.completeSetup(signIn.session, {
+      familyName: 'The Dojos',
+      timezone: 'America/Los_Angeles',
+      parent: { name: 'Alex', color: 'ember', avatar: 'A', pin: '1234' },
+      kids: [{ name: 'Riley', color: 'ocean', avatar: 'R', pin: '2468' }]
+    });
+
+    const pageRes = await runHandle({
+      service,
+      pathname: '/manage/approve',
+      cookieToken: signIn.token
+    });
+    expect(pageRes.resolved).toBe(true);
+    expect(pageRes.cookiesSet).toHaveLength(1);
+    expect(pageRes.cookiesSet[0]).toMatchObject({
+      name: SESSION_COOKIE_NAME,
+      value: signIn.token,
+      options: {
+        httpOnly: true,
+        sameSite: 'lax',
+        path: '/',
+        maxAge: 90 * 24 * 60 * 60
+      }
+    });
+
+    const revRes = await runHandle({
+      service,
+      pathname: '/api/rev',
+      cookieToken: signIn.token
+    });
+    expect(revRes.resolved).toBe(true);
+    expect(revRes.cookiesSet).toHaveLength(0);
   });
 });

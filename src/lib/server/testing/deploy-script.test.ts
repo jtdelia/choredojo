@@ -246,7 +246,10 @@ describe('scripts/deploy.sh --dry-run', () => {
 
     expect(res.status, res.stderr).toBe(0);
     expect(res.stdout).toContain(
-      'https://identitytoolkit.googleapis.com/admin/v2/projects/my-family-dojo/defaultSupportedIdpConfigs/google.com'
+      'POST https://identitytoolkit.googleapis.com/admin/v2/projects/my-family-dojo/defaultSupportedIdpConfigs?idpId=google.com'
+    );
+    expect(res.stdout).toContain(
+      'PATCH https://identitytoolkit.googleapis.com/admin/v2/projects/my-family-dojo/defaultSupportedIdpConfigs/google.com?updateMask=enabled,clientId,clientSecret'
     );
     expect(res.stdout).toContain('1234567890-abcdef.apps.googleusercontent.com');
     expect(res.stdout).toContain('<redacted>');
@@ -486,6 +489,7 @@ interface MockCliOptions {
   itkExistingAuthorizedDomains?: string[];
   itkGoogleIdpExists?: boolean;
   itkGoogleIdpStatusError?: number;
+  itkGoogleIdpErrorMessage?: string;
 }
 
 interface CurlLogEntry {
@@ -678,6 +682,7 @@ const stateFile = ${JSON.stringify(stateFile)};
 const configMissingInitially = ${options.itkConfigInitiallyMissing ? 'true' : 'false'};
 const idpExists = ${options.itkGoogleIdpExists ? 'true' : 'false'};
 const idpStatusError = ${options.itkGoogleIdpStatusError ?? 0};
+const idpErrorMessage = ${JSON.stringify(options.itkGoogleIdpErrorMessage ?? 'Permission denied on Identity Platform')};
 
 let status = 200;
 let resp = "{}";
@@ -700,7 +705,7 @@ if (url.includes("identityPlatform:initializeAuth") && method === "POST") {
 } else if (url.includes("/defaultSupportedIdpConfigs/google.com") && method === "GET") {
   if (idpStatusError) {
     status = idpStatusError;
-    resp = JSON.stringify({ error: { message: "Permission denied on Identity Platform" } });
+    resp = JSON.stringify({ error: { message: idpErrorMessage } });
   } else if (idpExists) {
     status = 200;
     resp = JSON.stringify({ name: "projects/my-family-dojo/defaultSupportedIdpConfigs/google.com", enabled: true });
@@ -969,10 +974,12 @@ describe('scripts/deploy.sh live execution with mocked CLIs', () => {
         'GOOGLE_OAUTH_CLIENT_ID=1234567890-abcdef.apps.googleusercontent.com',
         `GOOGLE_OAUTH_CLIENT_SECRET=${fakeSecret}`
       ],
-      itkGoogleIdpStatusError: 403
+      itkGoogleIdpStatusError: 403,
+      itkGoogleIdpErrorMessage: `Rejected clientSecret=${fakeSecret}`
     });
     expect(itkError.res.status).not.toBe(0);
     expect(itkError.res.stderr).toContain('HTTP 403');
+    expect(itkError.res.stderr).toContain('<redacted>');
     expect(itkError.res.stderr).not.toContain(fakeSecret);
     expect(itkError.res.stdout).not.toContain(fakeSecret);
 

@@ -8,7 +8,10 @@ import {
   classifyRoute,
   defaultDestinationForSession,
   evaluateRouteAccess,
-  isSecureRequest
+  isRevisionPollRequest,
+  isSameOriginApiMutation,
+  isSecureRequest,
+  normalizePathname
 } from './route-guard';
 
 function makeParentSession(overrides: Partial<ParentSessionContext> = {}): ParentSessionContext {
@@ -348,5 +351,103 @@ describe('route classification & guard policy', () => {
       )
     ).toBe(true);
     expect(isSecureRequest(new URL('http://127.0.0.1:4173/login'), new Headers())).toBe(false);
+  });
+
+  it('decodes percent-encoded pathnames and rejects malformed encodings to prevent guard bypass', () => {
+    expect(normalizePathname('/%66amily')).toBe('/family');
+    expect(normalizePathname('/%6danage/approve')).toBe('/manage/approve');
+    expect(normalizePathname('/%73etup')).toBe('/setup');
+    expect(normalizePathname('/%66amily/%65xport')).toBe('/family/export');
+    expect(normalizePathname('/foo/../family//')).toBe('/family');
+    expect(normalizePathname('/%ZZ')).toBeNull();
+    expect(normalizePathname('/family%00')).toBeNull();
+
+    expect(classifyRoute('/%66amily')).toBe('parent_page');
+    expect(classifyRoute('/%6danage/approve')).toBe('parent_page');
+    expect(classifyRoute('/%73etup')).toBe('setup');
+    expect(classifyRoute('/%66amily/%65xport')).toBe('parent_api');
+    expect(classifyRoute('/%61pi/rev')).toBe('authenticated_api');
+    expect(classifyRoute('/%ZZ')).toBe('invalid');
+    expect(isRevisionPollRequest('/%61pi/%72ev', 'GET')).toBe(true);
+    expect(isRevisionPollRequest('/api/rev', 'POST')).toBe(false);
+
+    const kid = makeKidSession();
+    for (const encodedPath of ['/%66amily', '/%6danage/approve', '/%73etup']) {
+      expect(
+        evaluateRouteAccess({
+          pathname: encodedPath,
+          method: 'GET',
+          session: kid,
+          setupNeeded: false
+        })
+      ).toEqual({ action: 'redirect', status: 303, location: '/home' });
+      expect(
+        evaluateRouteAccess({
+          pathname: encodedPath,
+          method: 'POST',
+          session: kid,
+          setupNeeded: false
+        })
+      ).toMatchObject({ action: 'deny', status: 403 });
+    }
+
+    expect(
+      evaluateRouteAccess({ pathname: '/%ZZ', method: 'GET', session: null, setupNeeded: false })
+    ).toMatchObject({ action: 'deny', status: 400 });
+  });
+
+  it('enforces same-origin CSRF checks on /api/* mutations while allowing safe reads and same-origin requests', () => {
+    const localUrl = new URL('http://127.0.0.1:4173/api/auth/logout');
+    const prodUrl = new URL('http://choredojo.run.app/api/profile/lock-board');
+
+    expect(
+      isSameOriginApiMutation(localUrl, 'GET', new Headers({ origin: 'https://evil.test' }))
+    ).toBe(true);
+    expect(
+      isSameOriginApiMutation(
+        localUrl,
+        'POST',
+        new Headers({ origin: 'http://127.0.0.1:4173', 'sec-fetch-site': 'same-origin' })
+      )
+    ).toBe(true);
+    expect(
+      isSameOriginApiMutation(localUrl, 'POST', new Headers({ 'sec-fetch-site': 'same-origin' }))
+    ).toBe(true);
+    expect(
+      isSameOriginApiMutation(
+        prodUrl,
+        'POST',
+        new Headers({
+          'x-forwarded-proto': 'https',
+          origin: 'https://choredojo.run.app',
+          'sec-fetch-site': 'same-origin'
+        })
+      )
+    ).toBe(true);
+    // Non-browser integration test request without browser/origin headers
+    expect(isSameOriginApiMutation(localUrl, 'POST', new Headers())).toBe(true);
+
+    // Cross-origin and missing-origin browser mutations must be rejected
+    expect(
+      isSameOriginApiMutation(localUrl, 'POST', new Headers({ origin: 'https://evil.test' }))
+    ).toBe(false);
+    expect(isSameOriginApiMutation(localUrl, 'POST', new Headers({ origin: 'null' }))).toBe(false);
+    expect(
+      isSameOriginApiMutation(localUrl, 'POST', new Headers({ 'sec-fetch-site': 'cross-site' }))
+    ).toBe(false);
+    expect(
+      isSameOriginApiMutation(
+        localUrl,
+        'POST',
+        new Headers({ 'user-agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)' })
+      )
+    ).toBe(false);
+    expect(
+      isSameOriginApiMutation(
+        localUrl,
+        'POST',
+        new Headers({ referer: 'https://evil.test/attack' })
+      )
+    ).toBe(false);
   });
 });

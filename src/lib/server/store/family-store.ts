@@ -1,18 +1,24 @@
+import { createHash } from 'node:crypto';
 import {
   FieldPath,
   FieldValue,
+  type DocumentData,
   type DocumentReference,
-  type Firestore
+  type Firestore,
+  type QuerySnapshot
 } from 'firebase-admin/firestore';
 import {
+  ACCENT_COLOR_IDS,
   assertValidAccentColor,
   assertValidBeltLadder,
   assertValidTimeZone,
   cloneDefaultBeltLadder,
   DEFAULT_ACCENT_COLOR,
+  getPinLockoutStatus,
   isValidBeltId,
   normalizeEmail,
   parseLocalDay,
+  recordFailedPinAttempt,
   type AccentColorId,
   type BeltId,
   type BeltStep,
@@ -28,6 +34,7 @@ import {
   FAMILY_DOC_PATH,
   StoreError,
   type ChoreRecord,
+  type ConsumeRateLimitInput,
   type CreateChoreInput,
   type CreateDeviceLinkInput,
   type CreateFamilySetupInput,
@@ -40,9 +47,11 @@ import {
   type FamilyDataExport,
   type FamilyRecord,
   type FamilyStore,
+  type GetOrCreateParentInput,
   type HabitRecord,
   type MemberAllowance,
   type MemberRecord,
+  type RateLimitConsumeResult,
   type RedeemDeviceLinkInput,
   type RedeemDeviceLinkResult,
   type SessionRecord,
@@ -54,6 +63,7 @@ import {
 export { COLLECTIONS, FAMILY_DOC_PATH, StoreError } from './types';
 export type {
   ChoreRecord,
+  ConsumeRateLimitInput,
   CreateChoreInput,
   CreateDeviceLinkInput,
   CreateFamilySetupInput,
@@ -66,10 +76,12 @@ export type {
   FamilyDataExport,
   FamilyRecord,
   FamilyStore,
+  GetOrCreateParentInput,
   HabitRecord,
   MemberAllowance,
   MemberRecord,
   MemberStreak,
+  RateLimitConsumeResult,
   RedeemDeviceLinkInput,
   RedeemDeviceLinkResult,
   SessionRecord,
@@ -86,6 +98,32 @@ const MAX_BATCH_OPERATIONS = 450;
 
 function assertNever(value: never): never {
   throw new Error(`Unexpected store variant: ${String(value)}`);
+}
+
+function sha256Hex(value: string): string {
+  return createHash('sha256').update(value, 'utf8').digest('hex');
+}
+
+function isAlreadyExistsError(error: unknown): boolean {
+  if (typeof error !== 'object' || error === null) {
+    return false;
+  }
+  const code = 'code' in error ? (error as { code: unknown }).code : undefined;
+  if (code === 6 || code === 'already-exists' || code === 'ALREADY_EXISTS') {
+    return true;
+  }
+  const message = 'message' in error ? String((error as { message: unknown }).message) : '';
+  return message.includes('ALREADY_EXISTS') || message.includes('Document already exists');
+}
+
+function pickUnusedAccentColorFromMembers(members: readonly MemberRecord[]): AccentColorId {
+  const used = new Set(members.map((member) => member.color));
+  for (const color of ACCENT_COLOR_IDS) {
+    if (!used.has(color)) {
+      return color;
+    }
+  }
+  return DEFAULT_ACCENT_COLOR;
 }
 
 function parseBeltLadder(raw: unknown): BeltStep[] {
@@ -469,11 +507,11 @@ function parseSessionRecord(tokenHash: string, data: Record<string, unknown>): S
   if (kind !== 'parent' && kind !== 'board' && kind !== 'kid') {
     throw new StoreError(
       'invalid_document',
-      `Invalid sessions/${tokenHash}: "kind" must be parent, board, or kid.`
+      'Invalid session document: "kind" must be parent, board, or kid.'
     );
   }
   if (typeof data.id !== 'string' || data.id.trim() === '') {
-    throw new StoreError('invalid_document', `Invalid sessions/${tokenHash}: "id" is required.`);
+    throw new StoreError('invalid_document', 'Invalid session document: "id" is required.');
   }
 
   const record: SessionRecord = {
@@ -491,6 +529,9 @@ function parseSessionRecord(tokenHash: string, data: Record<string, unknown>): S
 
   if (typeof data.email === 'string' && data.email.trim() !== '') {
     record.email = normalizeEmail(data.email);
+  }
+  if (typeof data.displayName === 'string' && data.displayName.trim() !== '') {
+    record.displayName = data.displayName.trim();
   }
   if (typeof data.label === 'string' && data.label.trim() !== '') {
     record.label = data.label;
@@ -513,6 +554,9 @@ function serializeSessionRecord(record: SessionRecord): Record<string, unknown> 
   };
   if (record.email !== undefined) {
     doc.email = normalizeEmail(record.email);
+  }
+  if (record.displayName !== undefined) {
+    doc.displayName = record.displayName;
   }
   if (record.label !== undefined) {
     doc.label = record.label;
@@ -564,15 +608,9 @@ export function createFamilyStore(db?: Firestore): FamilyStore {
     return firestore.doc(FAMILY_DOC_PATH);
   }
 
-  async function readRawCollection(
-    firestore: Firestore,
-    collectionName: string
-  ): Promise<ExportedDocument[]> {
-    const snap = await firestore.collection(collectionName).get();
-    return snap.docs.map((doc) => ({
-      id: doc.id,
-      ...doc.data()
-    }));
+  function rateLimitRef(firestore: Firestore, scope: string, key: string) {
+    const docId = `${scope}_${sha256Hex(key)}`;
+    return firestore.collection(COLLECTIONS.rateLimits).doc(docId);
   }
 
   return {
@@ -807,6 +845,68 @@ export function createFamilyStore(db?: Firestore): FamilyStore {
       });
     },
 
+    async getOrCreateParentByEmail(input: GetOrCreateParentInput): Promise<MemberRecord> {
+      const normalized = normalizeEmail(input.email);
+      const firestore = resolveDb();
+      const famRef = familyRef(firestore);
+      const membersCollection = firestore.collection(COLLECTIONS.members);
+      const deterministicRef = membersCollection.doc(
+        `parent_${sha256Hex(normalized).slice(0, 24)}`
+      );
+
+      return firestore.runTransaction(async (tx) => {
+        const [famSnap, deterministicSnap, membersSnap] = await Promise.all([
+          tx.get(famRef),
+          tx.get(deterministicRef),
+          tx.get(membersCollection)
+        ]);
+
+        if (!famSnap.exists || !famSnap.data()) {
+          throw new StoreError('family_not_found', 'Family has not been set up.');
+        }
+
+        if (deterministicSnap.exists && deterministicSnap.data()) {
+          const existing = parseMemberRecord(deterministicSnap.id, deterministicSnap.data()!);
+          if (existing.role !== 'parent') {
+            throw new StoreError(
+              'member_email_conflict',
+              'Email address is already associated with a non-parent profile.'
+            );
+          }
+          return existing;
+        }
+
+        const existingMembers = membersSnap.docs.map((doc) =>
+          parseMemberRecord(doc.id, doc.data())
+        );
+        const byEmail = existingMembers.find((member) => member.email === normalized);
+        if (byEmail) {
+          if (byEmail.role !== 'parent') {
+            throw new StoreError(
+              'member_email_conflict',
+              'Email address is already associated with a non-parent profile.'
+            );
+          }
+          return byEmail;
+        }
+
+        const family = parseFamilyRecord(famSnap.data()!);
+        const created = buildNewMemberRecord(deterministicRef.id, {
+          role: 'parent',
+          name: input.name,
+          email: normalized,
+          color: pickUnusedAccentColorFromMembers(existingMembers),
+          avatar: input.avatar,
+          pinHash: '',
+          createdAt: input.createdAt
+        });
+
+        tx.set(deterministicRef, serializeMemberRecord(created));
+        tx.update(famRef, { rev: family.rev + 1 });
+        return created;
+      });
+    },
+
     async updateMember(memberId: string, patch: UpdateMemberPatch): Promise<MemberRecord> {
       const firestore = resolveDb();
       const famRef = familyRef(firestore);
@@ -886,6 +986,52 @@ export function createFamilyStore(db?: Firestore): FamilyStore {
           pinFails: lockout.pinFails,
           pinLockedUntil: lockout.pinLockedUntil,
           pinLockedPermanent: lockout.pinLockedPermanent
+        };
+
+        tx.update(memberRef, {
+          pinFails: updated.pinFails,
+          pinLockedUntil: updated.pinLockedUntil,
+          pinLockedPermanent: updated.pinLockedPermanent
+        });
+        tx.update(famRef, { rev: family.rev + 1 });
+        return updated;
+      });
+    },
+
+    async recordMemberPinFailure(memberId: string, nowIso: string): Promise<MemberRecord> {
+      const firestore = resolveDb();
+      const famRef = familyRef(firestore);
+      const memberRef = firestore.collection(COLLECTIONS.members).doc(memberId);
+      const now = new Date(nowIso);
+
+      return firestore.runTransaction(async (tx) => {
+        const [famSnap, memberSnap] = await Promise.all([tx.get(famRef), tx.get(memberRef)]);
+        if (!famSnap.exists || !famSnap.data()) {
+          throw new StoreError('family_not_found', 'Family has not been set up.');
+        }
+        if (!memberSnap.exists || !memberSnap.data()) {
+          throw new StoreError('member_not_found', `Member "${memberId}" does not exist.`);
+        }
+
+        const family = parseFamilyRecord(famSnap.data()!);
+        const existing = parseMemberRecord(memberSnap.id, memberSnap.data()!);
+        const currentState: PinLockoutState = {
+          pinFails: existing.pinFails,
+          pinLockedUntil: existing.pinLockedUntil,
+          pinLockedPermanent: existing.pinLockedPermanent
+        };
+
+        // If a concurrent request already triggered a lockout, preserve it without clearing or undercounting.
+        if (getPinLockoutStatus(currentState, now).locked) {
+          return existing;
+        }
+
+        const nextLockout = recordFailedPinAttempt(currentState, now);
+        const updated: MemberRecord = {
+          ...existing,
+          pinFails: nextLockout.pinFails,
+          pinLockedUntil: nextLockout.pinLockedUntil,
+          pinLockedPermanent: nextLockout.pinLockedPermanent
         };
 
         tx.update(memberRef, {
@@ -1032,8 +1178,6 @@ export function createFamilyStore(db?: Firestore): FamilyStore {
         mutationsByPath.set(ref.path, { kind: 'update', ref, data });
       };
 
-      queueDelete(memberRef);
-
       for (const doc of choresSnap.docs) {
         const chore = parseChoreRecord(doc.id, doc.data());
         const remainingKidIds = chore.kidIds.filter((id) => id !== kidId);
@@ -1077,10 +1221,20 @@ export function createFamilyStore(db?: Firestore): FamilyStore {
         queueUpdate(doc.ref, { activeMemberId: fallbackActive });
       }
 
-      const mutations = Array.from(mutationsByPath.values());
-      for (let offset = 0; offset < mutations.length; offset += MAX_BATCH_OPERATIONS) {
-        const chunk = mutations.slice(offset, offset + MAX_BATCH_OPERATIONS);
-        const isLastChunk = offset + MAX_BATCH_OPERATIONS >= mutations.length;
+      // Delete dependent records and chore references first; delete members/{kidId} and bump rev
+      // ONLY in the final batch so partial failures stay cleanly retryable without stranding data.
+      const dependentMutations = Array.from(mutationsByPath.values());
+      if (dependentMutations.length === 0) {
+        const batch = firestore.batch();
+        batch.delete(memberRef);
+        batch.update(famRef, { rev: FieldValue.increment(1) });
+        await batch.commit();
+        return;
+      }
+
+      for (let offset = 0; offset < dependentMutations.length; offset += MAX_BATCH_OPERATIONS) {
+        const chunk = dependentMutations.slice(offset, offset + MAX_BATCH_OPERATIONS);
+        const isLastChunk = offset + MAX_BATCH_OPERATIONS >= dependentMutations.length;
         const batch = firestore.batch();
 
         for (const mutation of chunk) {
@@ -1097,6 +1251,7 @@ export function createFamilyStore(db?: Firestore): FamilyStore {
         }
 
         if (isLastChunk) {
+          batch.delete(memberRef);
           batch.update(famRef, { rev: FieldValue.increment(1) });
         }
 
@@ -1287,10 +1442,17 @@ export function createFamilyStore(db?: Firestore): FamilyStore {
         createdAt: input.createdAt,
         createdBy: input.createdBy
       };
-      await resolveDb()
-        .collection(COLLECTIONS.deviceLinks)
-        .doc(input.codeHash)
-        .set(serializeDeviceLinkRecord(record));
+      try {
+        await resolveDb()
+          .collection(COLLECTIONS.deviceLinks)
+          .doc(input.codeHash)
+          .create(serializeDeviceLinkRecord(record));
+      } catch (error) {
+        if (isAlreadyExistsError(error)) {
+          throw new StoreError('device_link_already_exists', 'Device link code already exists.');
+        }
+        throw error;
+      }
       return record;
     },
 
@@ -1352,60 +1514,111 @@ export function createFamilyStore(db?: Firestore): FamilyStore {
       });
     },
 
+    async consumeRateLimitAttempt(input: ConsumeRateLimitInput): Promise<RateLimitConsumeResult> {
+      const firestore = resolveDb();
+      const ref = rateLimitRef(firestore, input.scope, input.key);
+      const cutoff = input.nowMs - input.windowMs;
+
+      return firestore.runTransaction(async (tx) => {
+        const snap = await tx.get(ref);
+        const rawAttempts = snap.exists ? snap.data()?.attempts : undefined;
+        const recent = Array.isArray(rawAttempts)
+          ? rawAttempts
+              .filter(
+                (ts): ts is number =>
+                  typeof ts === 'number' && Number.isFinite(ts) && ts > cutoff && ts <= input.nowMs
+              )
+              .sort((a, b) => a - b)
+          : [];
+
+        if (recent.length >= input.maxAttempts) {
+          const retryAfterMs = Math.max(1, recent[0] + input.windowMs - input.nowMs);
+          return { allowed: false, retryAfterMs };
+        }
+
+        recent.push(input.nowMs);
+        tx.set(ref, {
+          scope: input.scope,
+          attempts: recent,
+          updatedAt: new Date(input.nowMs).toISOString()
+        });
+        return { allowed: true, retryAfterMs: 0 };
+      });
+    },
+
+    async resetRateLimit(scope: string, key: string): Promise<void> {
+      const ref = rateLimitRef(resolveDb(), scope, key);
+      await ref.delete();
+    },
+
     async exportAllFamilyData(): Promise<FamilyDataExport> {
       const firestore = resolveDb();
+      const famRef = familyRef(firestore);
 
-      const [
-        family,
-        members,
-        chores,
-        completions,
-        requests,
-        cashouts,
-        goals,
-        habits,
-        habitChecks,
-        ledger,
-        days,
-        celebrations,
-        sessions,
-        deviceLinks,
-        jobRuns
-      ] = await Promise.all([
-        this.getFamily(),
-        this.listMembers({ includeArchived: true }),
-        this.listChores(),
-        readRawCollection(firestore, COLLECTIONS.completions),
-        readRawCollection(firestore, COLLECTIONS.requests),
-        readRawCollection(firestore, COLLECTIONS.cashouts),
-        readRawCollection(firestore, COLLECTIONS.goals),
-        this.listHabits(),
-        readRawCollection(firestore, COLLECTIONS.habitChecks),
-        readRawCollection(firestore, COLLECTIONS.ledger),
-        readRawCollection(firestore, COLLECTIONS.days),
-        readRawCollection(firestore, COLLECTIONS.celebrations),
-        this.listSessions(),
-        this.listDeviceLinks(),
-        readRawCollection(firestore, COLLECTIONS.jobRuns)
-      ]);
+      return firestore.runTransaction(
+        async (tx) => {
+          const [
+            familySnap,
+            membersSnap,
+            choresSnap,
+            completionsSnap,
+            requestsSnap,
+            cashoutsSnap,
+            goalsSnap,
+            habitsSnap,
+            habitChecksSnap,
+            ledgerSnap,
+            daysSnap,
+            celebrationsSnap,
+            sessionsSnap,
+            deviceLinksSnap,
+            jobRunsSnap
+          ] = await Promise.all([
+            tx.get(famRef),
+            tx.get(firestore.collection(COLLECTIONS.members)),
+            tx.get(firestore.collection(COLLECTIONS.chores)),
+            tx.get(firestore.collection(COLLECTIONS.completions)),
+            tx.get(firestore.collection(COLLECTIONS.requests)),
+            tx.get(firestore.collection(COLLECTIONS.cashouts)),
+            tx.get(firestore.collection(COLLECTIONS.goals)),
+            tx.get(firestore.collection(COLLECTIONS.habits)),
+            tx.get(firestore.collection(COLLECTIONS.habitChecks)),
+            tx.get(firestore.collection(COLLECTIONS.ledger)),
+            tx.get(firestore.collection(COLLECTIONS.days)),
+            tx.get(firestore.collection(COLLECTIONS.celebrations)),
+            tx.get(firestore.collection(COLLECTIONS.sessions)),
+            tx.get(firestore.collection(COLLECTIONS.deviceLinks)),
+            tx.get(firestore.collection(COLLECTIONS.jobRuns))
+          ]);
 
-      return {
-        family,
-        members,
-        chores,
-        completions,
-        requests,
-        cashouts,
-        goals,
-        habits,
-        habitChecks,
-        ledger,
-        days,
-        celebrations,
-        sessions,
-        deviceLinks,
-        jobRuns
-      };
+          const mapRaw = (snap: QuerySnapshot<DocumentData>): ExportedDocument[] =>
+            snap.docs.map((doc) => ({ id: doc.id, ...doc.data() }));
+
+          const family =
+            familySnap.exists && familySnap.data() ? parseFamilyRecord(familySnap.data()!) : null;
+
+          return {
+            family,
+            members: membersSnap.docs.map((doc) => parseMemberRecord(doc.id, doc.data())),
+            chores: choresSnap.docs.map((doc) => parseChoreRecord(doc.id, doc.data())),
+            completions: mapRaw(completionsSnap),
+            requests: mapRaw(requestsSnap),
+            cashouts: mapRaw(cashoutsSnap),
+            goals: mapRaw(goalsSnap),
+            habits: habitsSnap.docs.map((doc) => parseHabitRecord(doc.id, doc.data())),
+            habitChecks: mapRaw(habitChecksSnap),
+            ledger: mapRaw(ledgerSnap),
+            days: mapRaw(daysSnap),
+            celebrations: mapRaw(celebrationsSnap),
+            sessions: sessionsSnap.docs.map((doc) => parseSessionRecord(doc.id, doc.data())),
+            deviceLinks: deviceLinksSnap.docs.map((doc) =>
+              parseDeviceLinkRecord(doc.id, doc.data())
+            ),
+            jobRuns: mapRaw(jobRunsSnap)
+          };
+        },
+        { readOnly: true }
+      );
     }
   };
 }

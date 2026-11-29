@@ -1,11 +1,7 @@
 import { isActionFailure, isRedirect } from '@sveltejs/kit';
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import { createGoogleIdTokenVerifier, SESSION_COOKIE_NAME } from '$lib/server/auth';
-import {
-  createDeviceLinkRateLimiter,
-  createFamilyService,
-  type FamilyService
-} from '$lib/server/family-service';
+import { createFamilyService, type FamilyService } from '$lib/server/family-service';
 import { createFamilyStore, disposeRuntimeAdminApp } from '$lib/server/store';
 import { createFakeClock, type FakeClock } from '$lib/server/testing/clock';
 import {
@@ -65,8 +61,7 @@ function createHarness(initialIso = '2026-06-15T18:00:00.000Z'): {
       allowlist: ['mom@example.com']
     }),
     allowlistedParentEmails: ['mom@example.com'],
-    pinHashParams: FAST_PIN_PARAMS,
-    deviceLinkRateLimiter: createDeviceLinkRateLimiter()
+    pinHashParams: FAST_PIN_PARAMS
   });
   return { clock, service };
 }
@@ -98,6 +93,7 @@ function makeJoinEvent(params: {
   currentToken?: string | null;
   url?: string;
   clientAddress?: string;
+  headers?: Record<string, string>;
 }) {
   const formData = new FormData();
   formData.set('code', params.code);
@@ -107,6 +103,7 @@ function makeJoinEvent(params: {
   const event = {
     request: new Request(targetUrl, {
       method: 'POST',
+      headers: params.headers,
       body: formData
     }),
     url: new URL(targetUrl),
@@ -307,5 +304,49 @@ describe('/join server action (integration)', () => {
     const rateLimitedRes = expectActionFailure(await actions.default(rateLimitedReq.event));
     expect(rateLimitedRes.status).toBe(429);
     expect(rateLimitedRes.data.error).toMatch(/too many/i);
+  });
+
+  it('ignores spoofed leftmost X-Forwarded-For, shares Firestore rate limits across instances, and blocks concurrent bursts', async () => {
+    const instanceA = createHarness('2026-06-15T18:00:00.000Z');
+    const instanceB = createHarness('2026-06-15T18:00:00.000Z');
+
+    // Spoofing a different leftmost X-Forwarded-For on every request must NOT reset the limit
+    for (let i = 0; i < 5; i++) {
+      const targetInstance = i % 2 === 0 ? instanceA.service : instanceB.service;
+      const badReq = makeJoinEvent({
+        service: targetInstance,
+        code: '999999',
+        clientAddress: '10.0.0.55',
+        headers: { 'x-forwarded-for': `203.0.113.${i + 1}` }
+      });
+      const res = expectActionFailure(await actions.default(badReq.event));
+      expect(res.status).toBe(400);
+    }
+
+    // 6th attempt on a separate service instance with a new spoofed XFF is still rate-limited (429)
+    const blockedReq = makeJoinEvent({
+      service: instanceB.service,
+      code: '999999',
+      clientAddress: '10.0.0.55',
+      headers: { 'x-forwarded-for': '198.51.100.99' }
+    });
+    const blockedRes = expectActionFailure(await actions.default(blockedReq.event));
+    expect(blockedRes.status).toBe(429);
+
+    // Concurrent burst of 8 invalid guesses from a fresh client allows at most 5 attempts
+    const burstResults = await Promise.all(
+      Array.from({ length: 8 }, () =>
+        actions.default(
+          makeJoinEvent({
+            service: instanceA.service,
+            code: '888888',
+            clientAddress: '10.0.0.77'
+          }).event
+        )
+      )
+    );
+    const statuses = burstResults.map((r) => expectActionFailure(r).status);
+    expect(statuses.filter((s) => s === 400)).toHaveLength(5);
+    expect(statuses.filter((s) => s === 429)).toHaveLength(3);
   });
 });

@@ -1,36 +1,12 @@
 import { json } from '@sveltejs/kit';
-import {
-  getSessionCookieOptions,
-  isSecureRequest,
-  SESSION_COOKIE_NAME,
-  type ParentAuthErrorCode
-} from '$lib/server/auth';
+import { getSessionCookieOptions, isSecureRequest, SESSION_COOKIE_NAME } from '$lib/server/auth';
 import { FamilyServiceError, getFamilyService } from '$lib/server/family-service';
+import { familyServiceErrorToHttpStatus } from '$lib/server/http-errors';
 import type { RequestHandler } from './$types';
 
 const NO_STORE_HEADERS = {
   'Cache-Control': 'no-store'
 } as const;
-
-function assertNever(value: never): never {
-  throw new Error(`Unexpected variant: ${String(value)}`);
-}
-
-function statusForAuthErrorCode(code: ParentAuthErrorCode | undefined): number {
-  if (!code) {
-    return 401;
-  }
-  switch (code) {
-    case 'invalid_token':
-    case 'missing_email':
-      return 401;
-    case 'email_unverified':
-    case 'email_not_allowed':
-      return 403;
-    default:
-      return assertNever(code);
-  }
-}
 
 export const POST: RequestHandler = async ({ request, url, locals, cookies }) => {
   let body: unknown;
@@ -76,21 +52,15 @@ export const POST: RequestHandler = async ({ request, url, locals, cookies }) =>
     );
   } catch (error) {
     if (error instanceof FamilyServiceError) {
-      if (error.code === 'auth_failed') {
-        return json(
-          { error: error.message, code: error.authCode ?? error.code },
-          { status: statusForAuthErrorCode(error.authCode), headers: NO_STORE_HEADERS }
-        );
-      }
-      if (error.code === 'conflict') {
-        return json(
-          { error: error.message, code: error.code },
-          { status: 409, headers: NO_STORE_HEADERS }
-        );
-      }
       return json(
-        { error: error.message, code: error.code },
-        { status: 400, headers: NO_STORE_HEADERS }
+        {
+          error: error.message,
+          code: error.code === 'auth_failed' ? (error.authCode ?? error.code) : error.code
+        },
+        {
+          status: familyServiceErrorToHttpStatus(error.code, error.authCode),
+          headers: NO_STORE_HEADERS
+        }
       );
     }
 

@@ -29,7 +29,8 @@ export const COLLECTIONS = Object.freeze({
   celebrations: 'celebrations',
   sessions: 'sessions',
   deviceLinks: 'deviceLinks',
-  jobRuns: 'jobRuns'
+  jobRuns: 'jobRuns',
+  rateLimits: 'rateLimits'
 });
 
 export type StoreErrorCode =
@@ -38,7 +39,9 @@ export type StoreErrorCode =
   | 'member_not_found'
   | 'member_not_kid'
   | 'member_not_archived'
+  | 'member_email_conflict'
   | 'session_not_found'
+  | 'device_link_already_exists'
   | 'device_link_not_found'
   | 'device_link_used'
   | 'device_link_expired'
@@ -138,6 +141,7 @@ export interface SessionRecord {
   lastSeenAt: string;
   createdAt: string;
   email?: string;
+  displayName?: string;
   label?: string;
 }
 
@@ -310,6 +314,26 @@ export interface RedeemDeviceLinkResult {
   session: SessionRecord;
 }
 
+export interface GetOrCreateParentInput {
+  email: string;
+  name: string;
+  avatar: string;
+  createdAt: string;
+}
+
+export interface ConsumeRateLimitInput {
+  scope: string;
+  key: string;
+  nowMs: number;
+  maxAttempts: number;
+  windowMs: number;
+}
+
+export interface RateLimitConsumeResult {
+  allowed: boolean;
+  retryAfterMs: number;
+}
+
 export interface FamilyStore {
   // Family & live-update revision
   getFamily(): Promise<FamilyRecord | null>;
@@ -322,8 +346,10 @@ export interface FamilyStore {
   getMemberByEmail(email: string): Promise<MemberRecord | null>;
   listMembers(options?: { includeArchived?: boolean }): Promise<MemberRecord[]>;
   createMember(input: CreateMemberInput): Promise<MemberRecord>;
+  getOrCreateParentByEmail(input: GetOrCreateParentInput): Promise<MemberRecord>;
   updateMember(memberId: string, patch: UpdateMemberPatch): Promise<MemberRecord>;
   updateMemberPinLockout(memberId: string, lockout: PinLockoutState): Promise<MemberRecord>;
+  recordMemberPinFailure(memberId: string, nowIso: string): Promise<MemberRecord>;
   archiveKid(kidId: string, archivedAt: string): Promise<MemberRecord>;
   permanentlyDeleteArchivedKid(kidId: string): Promise<void>;
 
@@ -348,6 +374,10 @@ export interface FamilyStore {
   getDeviceLink(codeHash: string): Promise<DeviceLinkRecord | null>;
   listDeviceLinks(): Promise<DeviceLinkRecord[]>;
   redeemDeviceLink(input: RedeemDeviceLinkInput): Promise<RedeemDeviceLinkResult>;
+
+  // Transactional rate limiting
+  consumeRateLimitAttempt(input: ConsumeRateLimitInput): Promise<RateLimitConsumeResult>;
+  resetRateLimit(scope: string, key: string): Promise<void>;
 
   // JSON export
   exportAllFamilyData(): Promise<FamilyDataExport>;

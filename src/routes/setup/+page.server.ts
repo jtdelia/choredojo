@@ -6,16 +6,14 @@ import {
   STARTER_HABIT_PRESETS,
   type StarterChorePreset
 } from '$lib/server/domain';
-import {
-  FamilyServiceError,
-  getFamilyService,
-  type FamilyServiceErrorCode
-} from '$lib/server/family-service';
+import { FamilyServiceError, getFamilyService } from '$lib/server/family-service';
+import { familyServiceErrorToHttpStatus } from '$lib/server/http-errors';
 import type { Actions, PageServerLoad } from './$types';
 import {
   AVATAR_EMOJI_PRESETS,
   deriveDisplayNameFromEmail,
   getSupportedTimeZones,
+  MAX_MEMBER_NAME_LENGTH,
   parseSetupFormData,
   type AvatarEmojiPreset,
   type SetupStep
@@ -47,35 +45,6 @@ export interface SetupPageLoadData {
   starterHabits: SetupStarterHabitOption[];
 }
 
-function assertNever(value: never): never {
-  throw new Error(`Unexpected variant: ${String(value)}`);
-}
-
-function statusForFamilyServiceError(code: FamilyServiceErrorCode): 400 | 401 | 403 | 409 | 429 {
-  switch (code) {
-    case 'unauthenticated':
-    case 'auth_failed':
-      return 401;
-    case 'forbidden':
-    case 'setup_already_completed':
-    case 'setup_required':
-    case 'pin_locked':
-      return 403;
-    case 'conflict':
-      return 409;
-    case 'rate_limited':
-      return 429;
-    case 'validation_error':
-    case 'not_found':
-    case 'invalid_pin':
-    case 'pin_required':
-    case 'device_link_invalid':
-      return 400;
-    default:
-      return assertNever(code);
-  }
-}
-
 export const load: PageServerLoad = async ({ locals }): Promise<SetupPageLoadData> => {
   const familyService = locals.familyService ?? getFamilyService();
   const session = locals.session ?? null;
@@ -95,12 +64,17 @@ export const load: PageServerLoad = async ({ locals }): Promise<SetupPageLoadDat
   }
 
   const timeZones = getSupportedTimeZones(familyStatus.timezone);
+  const googleDisplayName = session.displayName?.trim() ?? '';
+  const suggestedParentName =
+    googleDisplayName.length > 0
+      ? googleDisplayName.slice(0, MAX_MEMBER_NAME_LENGTH)
+      : deriveDisplayNameFromEmail(session.email);
 
   return {
     timeZones,
     defaultTimezone: familyStatus.timezone,
     parentEmail: session.email ?? '',
-    suggestedParentName: deriveDisplayNameFromEmail(session.email),
+    suggestedParentName,
     accentColors: ACCENT_PALETTE,
     avatarPresets: AVATAR_EMOJI_PRESETS,
     starterChores: STARTER_CHORE_PRESETS.map((preset) => ({
@@ -169,7 +143,7 @@ export const actions: Actions = {
       await familyService.completeSetup(session, parsed.input);
     } catch (error) {
       if (error instanceof FamilyServiceError) {
-        const status = statusForFamilyServiceError(error.code);
+        const status = familyServiceErrorToHttpStatus(error.code, error.authCode);
         return fail(status, {
           error: error.message,
           step: (error.code === 'validation_error' ? 4 : 1) as SetupStep,

@@ -1,4 +1,4 @@
-import { afterAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createGoogleIdTokenVerifier } from '$lib/server/auth';
 import { createFamilyService, type FamilyService } from '$lib/server/family-service';
 import { createFamilyStore, disposeRuntimeAdminApp } from '$lib/server/store';
@@ -164,5 +164,33 @@ describe('GET /family/export (integration)', () => {
       locals: { familyService: service, session: unlockedBoard }
     } as Parameters<typeof GET>[0]);
     expect(unlockedBoardRes.status).toBe(200);
+  });
+
+  it('logs only a safe error code and never raw internal exception details on unexpected export failure', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const sensitiveDetail = 'secret-firestore-internal-token-12345';
+      const failingService = {
+        exportFamilyData: async () => {
+          const err = new Error(`Firestore failure: ${sensitiveDetail}`) as Error & {
+            code?: string;
+          };
+          err.code = 'UNAVAILABLE';
+          throw err;
+        }
+      } as unknown as FamilyService;
+
+      const res = await GET({
+        locals: { familyService: failingService, session: null }
+      } as Parameters<typeof GET>[0]);
+
+      expect(res.status).toBe(500);
+      expect(errorSpy).toHaveBeenCalledTimes(1);
+      const logged = JSON.stringify(errorSpy.mock.calls);
+      expect(logged).toContain('UNAVAILABLE');
+      expect(logged).not.toContain(sensitiveDetail);
+    } finally {
+      errorSpy.mockRestore();
+    }
   });
 });

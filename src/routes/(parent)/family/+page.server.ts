@@ -14,9 +14,9 @@ import {
 import {
   FamilyServiceError,
   getFamilyService,
-  type FamilyServiceErrorCode,
   type UpdateMemberInput
 } from '$lib/server/family-service';
+import { familyServiceErrorToHttpStatus } from '$lib/server/http-errors';
 import type { Actions, PageServerLoad } from './$types';
 
 type FamilyActionName =
@@ -30,37 +30,6 @@ type FamilyActionName =
   | 'revokeDevice'
   | 'markFamilyBoard';
 
-function assertNever(value: never): never {
-  throw new Error(`Unexpected variant: ${String(value)}`);
-}
-
-function statusForServiceError(code: FamilyServiceErrorCode): number {
-  switch (code) {
-    case 'unauthenticated':
-    case 'auth_failed':
-      return 401;
-    case 'forbidden':
-    case 'setup_required':
-      return 403;
-    case 'not_found':
-      return 404;
-    case 'conflict':
-    case 'setup_already_completed':
-      return 409;
-    case 'pin_locked':
-      return 423;
-    case 'rate_limited':
-      return 429;
-    case 'validation_error':
-    case 'invalid_pin':
-    case 'pin_required':
-    case 'device_link_invalid':
-      return 400;
-    default:
-      return assertNever(code);
-  }
-}
-
 function readStringField(formData: FormData, key: string): string {
   const value = formData.get(key);
   return typeof value === 'string' ? value : '';
@@ -72,7 +41,7 @@ function handleActionError(
   extra?: Record<string, unknown>
 ) {
   if (err instanceof FamilyServiceError) {
-    return fail(statusForServiceError(err.code), {
+    return fail(familyServiceErrorToHttpStatus(err.code, err.authCode), {
       action,
       success: false as const,
       error: err.message,
@@ -103,32 +72,13 @@ export const load: PageServerLoad = async ({ locals }) => {
     };
   } catch (err) {
     if (err instanceof FamilyServiceError) {
-      const code: FamilyServiceErrorCode = err.code;
-      switch (code) {
-        case 'unauthenticated':
-        case 'auth_failed':
-          return redirect(303, '/login');
-        case 'setup_required':
-          return redirect(303, '/setup');
-        case 'forbidden':
-          return httpError(403, err.message);
-        case 'not_found':
-          return httpError(404, err.message);
-        case 'conflict':
-        case 'setup_already_completed':
-          return httpError(409, err.message);
-        case 'pin_locked':
-          return httpError(423, err.message);
-        case 'rate_limited':
-          return httpError(429, err.message);
-        case 'validation_error':
-        case 'invalid_pin':
-        case 'pin_required':
-        case 'device_link_invalid':
-          return httpError(400, err.message);
-        default:
-          return assertNever(code);
+      if (err.code === 'unauthenticated' || err.code === 'auth_failed') {
+        return redirect(303, '/login');
       }
+      if (err.code === 'setup_required') {
+        return redirect(303, '/setup');
+      }
+      return httpError(familyServiceErrorToHttpStatus(err.code, err.authCode), err.message);
     }
     throw err;
   }

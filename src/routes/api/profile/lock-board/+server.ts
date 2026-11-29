@@ -1,5 +1,6 @@
 import { json } from '@sveltejs/kit';
 import { FamilyServiceError, getFamilyService } from '$lib/server/family-service';
+import { familyServiceErrorToHttpStatus } from '$lib/server/http-errors';
 import type { RequestHandler } from './$types';
 
 const NO_STORE_HEADERS = {
@@ -25,10 +26,12 @@ export const POST: RequestHandler = async ({ locals }) => {
     );
   } catch (error) {
     if (error instanceof FamilyServiceError) {
-      const status = error.code === 'unauthenticated' ? 401 : 403;
       return json(
         { error: error.message, code: error.code },
-        { status, headers: NO_STORE_HEADERS }
+        {
+          status: familyServiceErrorToHttpStatus(error.code, error.authCode),
+          headers: NO_STORE_HEADERS
+        }
       );
     }
 

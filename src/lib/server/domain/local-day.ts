@@ -1,3 +1,5 @@
+import type { Weekday } from './presets';
+
 declare const localDayBrand: unique symbol;
 
 /**
@@ -134,4 +136,15 @@ export function compareLocalDays(a: LocalDay, b: LocalDay): -1 | 0 | 1 {
     return 1;
   }
   return 0;
+}
+
+/**
+ * Returns the calendar weekday (0 = Sunday .. 6 = Saturday) for a LocalDay
+ * using pure UTC calendar math, completely unaffected by DST or host timezone.
+ */
+export function getLocalDayWeekday(day: LocalDay): Weekday {
+  const parts = parseLocalDayParts(day);
+  const utcDate = new Date(0);
+  utcDate.setUTCFullYear(parts.year, parts.month - 1, parts.day);
+  return utcDate.getUTCDay() as Weekday;
 }

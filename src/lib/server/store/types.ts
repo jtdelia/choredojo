@@ -4,9 +4,15 @@ import type {
   BeltStep,
   ChoreMode,
   ChoreRepeat,
+  CompletionStatus,
+  LedgerEntryKind,
+  LedgerPlace,
   LocalDay,
   MemberRole,
+  PendingChoreAssignment,
   PinLockoutState,
+  RequestKind,
+  RequestStatus,
   SessionKind,
   StarterChorePreset,
   StarterHabitPreset,
@@ -39,7 +45,21 @@ export type StoreErrorCode =
   | 'member_not_found'
   | 'member_not_kid'
   | 'member_not_archived'
+  | 'member_archived'
   | 'member_email_conflict'
+  | 'chore_not_found'
+  | 'chore_not_due'
+  | 'chore_not_assigned'
+  | 'completion_not_found'
+  | 'completion_already_exists'
+  | 'completion_already_claimed'
+  | 'completion_not_owner'
+  | 'completion_not_pending'
+  | 'request_not_found'
+  | 'request_not_owner'
+  | 'request_not_pending'
+  | 'request_wrong_kind'
+  | 'ledger_entry_already_exists'
   | 'session_not_found'
   | 'device_link_already_exists'
   | 'device_link_not_found'
@@ -118,8 +138,97 @@ export interface ChoreRecord {
   endsOn?: LocalDay;
   onceOn?: LocalDay;
   penaltyCents?: number;
+  pendingAssignment?: PendingChoreAssignment;
   archivedAt?: string;
 }
+
+export interface CompletionRecord {
+  id: string;
+  choreId: string;
+  kidId: string;
+  date: LocalDay;
+  mode: ChoreMode;
+  status: CompletionStatus;
+  rewardCents: number;
+  submittedAt: string;
+  decidedAt?: string;
+  decidedBy?: string;
+  reason?: string;
+}
+
+export interface RequestRecord {
+  id: string;
+  kidId: string;
+  kind: RequestKind;
+  name: string;
+  icon: string;
+  amountCents: number;
+  status: RequestStatus;
+  createdAt: string;
+  decidedAt?: string;
+  decidedBy?: string;
+  approvedAmountCents?: number;
+  createdChoreId?: string;
+}
+
+export interface LedgerEntryRecord {
+  id: string;
+  kidId: string;
+  place: LedgerPlace;
+  goalId?: string;
+  amountCents: number;
+  kind: LedgerEntryKind;
+  refId?: string;
+  note?: string;
+  by?: string;
+  at: string;
+}
+
+export interface GoalRecord {
+  id: string;
+  kidId: string;
+  name: string;
+  targetCents: number;
+  balanceCents: number;
+  archivedAt?: string;
+}
+
+export type CelebrationKind = 'approval' | 'badge' | 'belt';
+
+export interface ApprovalCelebrationPayload {
+  source: 'completion' | 'request';
+  refId: string;
+  title: string;
+  amountCents: number;
+  oldBalanceCents: number;
+  newBalanceCents: number;
+}
+
+export type CelebrationRecord =
+  | {
+      id: string;
+      kidId: string;
+      kind: 'approval';
+      payload: ApprovalCelebrationPayload;
+      createdAt: string;
+      seenAt?: string;
+    }
+  | {
+      id: string;
+      kidId: string;
+      kind: 'badge';
+      payload: Record<string, unknown>;
+      createdAt: string;
+      seenAt?: string;
+    }
+  | {
+      id: string;
+      kidId: string;
+      kind: 'belt';
+      payload: Record<string, unknown>;
+      createdAt: string;
+      seenAt?: string;
+    };
 
 export interface HabitRecord {
   id: string;
@@ -273,6 +382,118 @@ export interface CreateChoreInput {
   endsOn?: LocalDay;
   onceOn?: LocalDay;
   penaltyCents?: number;
+  pendingAssignment?: PendingChoreAssignment;
+}
+
+export interface UpdateChorePatch {
+  name?: string;
+  icon?: string;
+  rewardCents?: number;
+  enabled?: boolean;
+  mode?: ChoreMode;
+  kidIds?: string[];
+  repeat?: ChoreRepeat;
+  days?: Weekday[];
+  startsOn?: LocalDay | null;
+  endsOn?: LocalDay | null;
+  onceOn?: LocalDay | null;
+  penaltyCents?: number | null;
+  pendingAssignment?: PendingChoreAssignment | null;
+  archivedAt?: string | null;
+}
+
+export interface SubmitCompletionInput {
+  choreId: string;
+  kidId: string;
+  date: LocalDay;
+  submittedAt: string;
+}
+
+export interface UndoCompletionInput {
+  completionId: string;
+  kidId: string;
+}
+
+export interface SendBackCompletionInput {
+  completionId: string;
+  decidedBy: string;
+  decidedAt: string;
+  reason?: string;
+}
+
+export interface ApproveCompletionInput {
+  completionId: string;
+  decidedBy: string;
+  decidedAt: string;
+  celebrationId?: string;
+}
+
+export interface ApproveCompletionResult {
+  completion: CompletionRecord;
+  ledgerEntry: LedgerEntryRecord;
+  celebration: CelebrationRecord;
+  member: MemberRecord;
+}
+
+export interface CreateRequestInput {
+  id?: string;
+  kidId: string;
+  kind: RequestKind;
+  name: string;
+  icon: string;
+  amountCents: number;
+  createdAt: string;
+}
+
+export interface CancelRequestInput {
+  requestId: string;
+  kidId: string;
+  decidedAt: string;
+}
+
+export interface RejectRequestInput {
+  requestId: string;
+  decidedBy: string;
+  decidedAt: string;
+}
+
+export interface ApproveDidRequestInput {
+  requestId: string;
+  decidedBy: string;
+  decidedAt: string;
+  approvedAmountCents?: number;
+  celebrationId?: string;
+}
+
+export interface ApproveDidRequestResult {
+  request: RequestRecord;
+  ledgerEntry: LedgerEntryRecord;
+  celebration: CelebrationRecord;
+  member: MemberRecord;
+}
+
+export interface ConvertWantRequestToChoreInput {
+  requestId: string;
+  decidedBy: string;
+  decidedAt: string;
+  chore: CreateChoreInput;
+}
+
+export interface ConvertWantRequestToChoreResult {
+  request: RequestRecord;
+  chore: ChoreRecord;
+}
+
+export interface ListLedgerEntriesOptions {
+  kidId?: string;
+  place?: LedgerPlace;
+  goalId?: string;
+  limit?: number;
+}
+
+export interface ListGoalsOptions {
+  kidId?: string;
+  includeArchived?: boolean;
 }
 
 export interface CreateHabitInput {
@@ -374,11 +595,49 @@ export interface FamilyStore {
   archiveKid(kidId: string, archivedAt: string): Promise<MemberRecord>;
   permanentlyDeleteArchivedKid(kidId: string): Promise<void>;
 
-  // Starter chores & habits
-  listChores(): Promise<ChoreRecord[]>;
+  // Chores & habits
+  getChore(choreId: string): Promise<ChoreRecord | null>;
+  listChores(options?: { includeArchived?: boolean }): Promise<ChoreRecord[]>;
   listHabits(): Promise<HabitRecord[]>;
   createChore(input: CreateChoreInput): Promise<ChoreRecord>;
+  updateChore(choreId: string, patch: UpdateChorePatch): Promise<ChoreRecord>;
+  setChoreEnabled(choreId: string, enabled: boolean): Promise<ChoreRecord>;
+  archiveChore(choreId: string, archivedAt: string): Promise<ChoreRecord>;
   createHabit(input: CreateHabitInput): Promise<HabitRecord>;
+
+  // Completions
+  getCompletion(completionId: string): Promise<CompletionRecord | null>;
+  listCompletionsForDate(date: LocalDay): Promise<CompletionRecord[]>;
+  listPendingCompletions(options?: { kidId?: string }): Promise<CompletionRecord[]>;
+  listCompletionsForKidOnDate(kidId: string, date: LocalDay): Promise<CompletionRecord[]>;
+  submitCompletion(input: SubmitCompletionInput): Promise<CompletionRecord>;
+  undoPendingCompletion(input: UndoCompletionInput): Promise<CompletionRecord>;
+  sendBackCompletion(input: SendBackCompletionInput): Promise<CompletionRecord>;
+  approveCompletion(input: ApproveCompletionInput): Promise<ApproveCompletionResult>;
+
+  // Requests
+  createRequest(input: CreateRequestInput): Promise<RequestRecord>;
+  getRequest(requestId: string): Promise<RequestRecord | null>;
+  listPendingRequests(options?: { kidId?: string }): Promise<RequestRecord[]>;
+  listRequestsForKid(kidId: string, options?: { status?: RequestStatus }): Promise<RequestRecord[]>;
+  cancelRequest(input: CancelRequestInput): Promise<RequestRecord>;
+  rejectRequest(input: RejectRequestInput): Promise<RequestRecord>;
+  approveDidRequest(input: ApproveDidRequestInput): Promise<ApproveDidRequestResult>;
+  convertWantRequestToChore(
+    input: ConvertWantRequestToChoreInput
+  ): Promise<ConvertWantRequestToChoreResult>;
+
+  // Celebrations
+  listUnseenCelebrationsForKid(kidId: string): Promise<CelebrationRecord[]>;
+  markCelebrationsSeen(
+    kidId: string,
+    celebrationIds: readonly string[],
+    seenAt: string
+  ): Promise<number>;
+
+  // Ledger & goals read queries
+  listLedgerEntries(options?: ListLedgerEntriesOptions): Promise<LedgerEntryRecord[]>;
+  listGoals(options?: ListGoalsOptions): Promise<GoalRecord[]>;
 
   // Sessions
   createSession(input: CreateSessionInput): Promise<SessionRecord>;

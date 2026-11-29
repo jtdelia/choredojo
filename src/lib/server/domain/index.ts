@@ -26,16 +26,83 @@ export {
 } from './belts';
 export { createSystemClock, type Clock } from './clock';
 export {
+  assertValidIcon,
+  classifyIcon,
+  CURATED_ICON_IDS,
+  CURATED_ICONS,
+  DEFAULT_CHORE_ICON,
+  getCuratedIcon,
+  isCuratedIconId,
+  isSingleEmoji,
+  isValidIcon,
+  resolveIcon,
+  type ClassifiedIcon,
+  type CuratedIconDefinition,
+  type CuratedIconId,
+  type ResolvedIcon
+} from '../../icons';
+export {
+  computeKidTotalBalanceCents,
+  makeCompletionLedgerId,
+  makeRequestLedgerId,
+  reconcileFamilyLedgers,
+  type GoalBalanceLike,
+  type LedgerDiscrepancy,
+  type LedgerEntryKind,
+  type LedgerEntryLike,
+  type LedgerPlace,
+  type LedgerReconciliationInput,
+  type LedgerReconciliationResult,
+  type MemberBalanceLike
+} from './ledger';
+export {
   addLocalDays,
   assertValidTimeZone,
   compareLocalDays,
   DEFAULT_TIMEZONE,
+  getLocalDayWeekday,
   parseLocalDay,
   resolveTimeZone,
   toLocalDay,
   type LocalDay
 } from './local-day';
 export { assertCents, formatCents } from './money';
+export {
+  CHORE_NAME_MAX_LENGTH,
+  CHORE_NAME_MIN_LENGTH,
+  CHORE_PENALTY_MAX_CENTS,
+  CHORE_PENALTY_MIN_CENTS,
+  CHORE_REWARD_MAX_CENTS,
+  CHORE_REWARD_MIN_CENTS,
+  CHORE_REWARD_PRESET_CENTS,
+  COMPLETION_REASON_MAX_LENGTH,
+  computeKidChoreDayState,
+  computeNextAssignmentUpdate,
+  isChoreAssignedToKidOnDay,
+  isChoreDueForKidOnDay,
+  isChoreDueOnDay,
+  makeCompletionId,
+  REQUEST_AMOUNT_MAX_CENTS,
+  REQUEST_AMOUNT_MIN_CENTS,
+  REQUEST_NAME_MAX_LENGTH,
+  REQUEST_NAME_MIN_LENGTH,
+  resolveChoreAssignmentForDay,
+  validateChoreInput,
+  validateRequestInput,
+  type ChoreScheduleInput,
+  type ChoreValidationInput,
+  type CompletionLike,
+  type CompletionStatus,
+  type EffectiveChoreAssignment,
+  type KidChoreDayState,
+  type MakeCompletionIdInput,
+  type PendingChoreAssignment,
+  type RequestKind,
+  type RequestStatus,
+  type RequestValidationInput,
+  type ValidatedChoreFields,
+  type ValidatedRequestFields
+} from './schedule';
 export {
   assertValidPin,
   getPinLockoutStatus,

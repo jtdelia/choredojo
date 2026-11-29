@@ -137,6 +137,7 @@ export interface SessionRecord {
   expiresAt: string;
   lastSeenAt: string;
   createdAt: string;
+  email?: string;
   label?: string;
 }
 

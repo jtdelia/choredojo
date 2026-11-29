@@ -561,3 +561,71 @@ export function clearDeferredCommitNotices(
 ): void {
   writeDeferredCommitNotices([], options);
 }
+
+export interface CommitWithDeferredNoticeInput {
+  payload: ApprovalApiPayload;
+  actionLabel: string;
+  retryHref?: string;
+  reason: 'timeout' | 'flush' | 'manual';
+  keepalive: boolean;
+  isDestroyed: () => boolean;
+  commitFn?: typeof commitApprovalAction;
+  noticeOptions?: DeferredNoticeOptions;
+}
+
+const UNCONFIRMED_FLUSH_ERROR =
+  'Action was sent while leaving the page and could not be confirmed. Check the queue and retry if needed.';
+
+export async function commitWithDeferredNotice(
+  input: CommitWithDeferredNoticeInput
+): Promise<CommitApprovalActionResult> {
+  const commitFn = input.commitFn ?? commitApprovalAction;
+  const noticeOptions = input.noticeOptions ?? {};
+  const retryHref = input.retryHref ?? '/manage/approve';
+  const isFlush = input.reason === 'flush';
+
+  const provisionalNotice = isFlush
+    ? recordDeferredCommitNotice(
+        {
+          actionLabel: input.actionLabel,
+          error: UNCONFIRMED_FLUSH_ERROR,
+          retryHref
+        },
+        noticeOptions
+      )
+    : null;
+
+  let result: CommitApprovalActionResult;
+  try {
+    result = await commitFn(input.payload, { keepalive: input.keepalive });
+  } catch {
+    result = {
+      ok: false,
+      status: 0,
+      error: 'Network error while saving approval action.'
+    };
+  }
+
+  if (result.ok) {
+    if (provisionalNotice) {
+      dismissDeferredCommitNotice(provisionalNotice.id, noticeOptions);
+    }
+    return result;
+  }
+
+  if (provisionalNotice) {
+    dismissDeferredCommitNotice(provisionalNotice.id, noticeOptions);
+  }
+  if (isFlush || input.isDestroyed()) {
+    recordDeferredCommitNotice(
+      {
+        actionLabel: input.actionLabel,
+        error: result.error,
+        retryHref
+      },
+      noticeOptions
+    );
+  }
+
+  return result;
+}

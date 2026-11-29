@@ -1,0 +1,164 @@
+import { describe, expect, it } from 'vitest';
+import {
+  describeDeviceSession,
+  formatPinStatus,
+  formatTimestampInTimezone,
+  getSupportedTimeZones,
+  parseBeltLadderFormData,
+  parseOptionalKidAgeInput
+} from './family-helpers';
+
+describe('family-helpers', () => {
+  it('returns the full IANA time zone list including UTC and common zones', () => {
+    const zones = getSupportedTimeZones('America/Los_Angeles');
+    expect(zones.length).toBeGreaterThan(300);
+    expect(zones).toContain('UTC');
+    expect(zones).toContain('America/Los_Angeles');
+    expect(zones).toContain('America/New_York');
+    expect(zones).toContain('Asia/Tokyo');
+  });
+
+  it('formats ISO timestamps in the family timezone and falls back safely on invalid values', () => {
+    const formatted = formatTimestampInTimezone('2026-06-15T18:30:00.000Z', 'America/Los_Angeles');
+    expect(formatted).toContain('Jun 15');
+    expect(formatted).toContain('11:30');
+    expect(formatTimestampInTimezone('not-a-date', 'America/Los_Angeles')).toBe('Unknown');
+  });
+
+  it('describes parent, family board, and locked/unlocked kid device sessions', () => {
+    const membersById = new Map([
+      ['p1', { name: 'Alex', role: 'parent' as const }],
+      ['k1', { name: 'Riley', role: 'kid' as const }]
+    ]);
+
+    expect(
+      describeDeviceSession(
+        { kind: 'parent', memberId: 'p1', lockedKidId: null, label: undefined },
+        membersById
+      )
+    ).toEqual({
+      title: "Parent's phone",
+      subtitle: 'Alex'
+    });
+
+    expect(
+      describeDeviceSession(
+        { kind: 'board', memberId: null, lockedKidId: null, label: 'Kitchen tablet' },
+        membersById
+      )
+    ).toEqual({
+      title: 'Family board',
+      subtitle: 'Kitchen tablet · Shared family view'
+    });
+
+    expect(
+      describeDeviceSession(
+        { kind: 'kid', memberId: null, lockedKidId: 'k1', label: undefined },
+        membersById
+      )
+    ).toEqual({
+      title: 'Kid device',
+      subtitle: 'Locked to Riley'
+    });
+
+    expect(
+      describeDeviceSession(
+        { kind: 'kid', memberId: null, lockedKidId: null, label: undefined },
+        membersById
+      )
+    ).toEqual({
+      title: 'Kid device',
+      subtitle: 'All kids (choose with PIN)'
+    });
+  });
+
+  it('formats PIN status across unlocked, failed attempts, temporary lockout, permanent lockout, and missing PIN', () => {
+    expect(
+      formatPinStatus({
+        hasPin: false,
+        pinFails: 0,
+        pinLockout: { locked: false, attempts: 0 }
+      })
+    ).toEqual({ tone: 'warning', label: 'No PIN set' });
+
+    expect(
+      formatPinStatus({
+        hasPin: true,
+        pinFails: 0,
+        pinLockout: { locked: false, attempts: 0 }
+      })
+    ).toEqual({ tone: 'neutral', label: 'PIN set · 0 failed attempts' });
+
+    expect(
+      formatPinStatus({
+        hasPin: true,
+        pinFails: 3,
+        pinLockout: { locked: false, attempts: 3 }
+      })
+    ).toEqual({ tone: 'warning', label: '3 failed PIN attempts' });
+
+    expect(
+      formatPinStatus({
+        hasPin: true,
+        pinFails: 5,
+        pinLockout: {
+          locked: true,
+          reason: 'temporary',
+          attempts: 5,
+          lockedUntil: '2026-06-15T18:05:00.000Z',
+          remainingMs: 4 * 60 * 1000
+        }
+      })
+    ).toEqual({ tone: 'danger', label: 'PIN locked (4 min left · 5 failed attempts)' });
+
+    expect(
+      formatPinStatus({
+        hasPin: true,
+        pinFails: 15,
+        pinLockout: {
+          locked: true,
+          reason: 'permanent',
+          attempts: 15
+        }
+      })
+    ).toEqual({
+      tone: 'danger',
+      label: 'PIN permanently locked (15 failed attempts) · Reset PIN to unlock'
+    });
+  });
+
+  it('parses belt ladder form data strictly', () => {
+    const valid = new FormData();
+    valid.set('belt_white', '0');
+    valid.set('belt_yellow', '5');
+    valid.set('belt_orange', '15');
+    valid.set('belt_green', '30');
+    valid.set('belt_blue', '60');
+    valid.set('belt_purple', '90');
+    valid.set('belt_brown', '120');
+    valid.set('belt_black', '180');
+
+    const parsed = parseBeltLadderFormData(valid);
+    expect(parsed.ok).toBe(true);
+    if (parsed.ok) {
+      expect(parsed.ladder).toHaveLength(8);
+      expect(parsed.ladder[1]).toEqual({ id: 'yellow', name: 'Yellow', minPerfectDays: 5 });
+      expect(parsed.ladder[7]).toEqual({ id: 'black', name: 'Black', minPerfectDays: 180 });
+    }
+
+    const invalid = new FormData();
+    invalid.set('belt_white', '0');
+    invalid.set('belt_yellow', 'abc');
+    const badParsed = parseBeltLadderFormData(invalid);
+    expect(badParsed.ok).toBe(false);
+  });
+
+  it('parses optional kid age input cleanly', () => {
+    expect(parseOptionalKidAgeInput('', false)).toEqual({ ok: true, value: undefined });
+    expect(parseOptionalKidAgeInput('', true)).toEqual({ ok: true, value: null });
+    expect(parseOptionalKidAgeInput('9', true)).toEqual({ ok: true, value: 9 });
+    expect(parseOptionalKidAgeInput('0', false)).toEqual({ ok: true, value: 0 });
+    expect(parseOptionalKidAgeInput('9.5', true).ok).toBe(false);
+    expect(parseOptionalKidAgeInput('abc', false).ok).toBe(false);
+  });
+});

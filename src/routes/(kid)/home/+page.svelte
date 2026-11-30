@@ -1,26 +1,274 @@
 <script lang="ts">
-  import type { LayoutData } from '../$types';
+  import { invalidateAll } from '$app/navigation';
+  import { SvelteSet } from 'svelte/reactivity';
+  import BalanceTile from '$lib/components/kid/BalanceTile.svelte';
+  import BeltTile from '$lib/components/kid/BeltTile.svelte';
+  import CelebrationsToggle from '$lib/components/kid/CelebrationsToggle.svelte';
+  import ChoreList from '$lib/components/kid/ChoreList.svelte';
+  import GoalTile from '$lib/components/kid/GoalTile.svelte';
+  import HabitsSection from '$lib/components/kid/HabitsSection.svelte';
+  import PendingRequestsSection from '$lib/components/kid/PendingRequestsSection.svelte';
+  import RequestSheet from '$lib/components/kid/RequestSheet.svelte';
+  import TodayTile from '$lib/components/kid/TodayTile.svelte';
+  import { summarizeCelebrations } from '$lib/components/kid/home-helpers';
+  import {
+    cancelKidRequest,
+    checkChoreRequest,
+    dismissCelebrationsRequest,
+    toggleCelebrationsRequest,
+    undoCompletionRequest
+  } from '$lib/components/kid/kid-home-actions';
+  import { ConfettiCelebrationSheet } from '$lib/components/ui';
+  import type { PageData } from './$types';
 
-  let { data }: { data: LayoutData } = $props();
+  let { data }: { data: PageData } = $props();
+
+  let requestSheetOpen = $state(false);
+  let celebrationSheetOpen = $state(false);
+  let actionError = $state<string | null>(null);
+  const busyChoreIds = new SvelteSet<string>();
+  const busyRequestIds = new SvelteSet<string>();
+  let togglingCelebrations = $state(false);
+  let recentCheckedChoreId = $state<string | null>(null);
+  const dismissedCelebrationIds = new SvelteSet<string>();
+  let lastOpenedBatchKey = $state<string | null>(null);
+
+  const home = $derived(data.home);
+  let lastKidId = $state<string | null>(null);
+
+  $effect(() => {
+    const currentKidId = home?.kid.id ?? null;
+    if (currentKidId !== lastKidId) {
+      lastKidId = currentKidId;
+      actionError = null;
+      recentCheckedChoreId = null;
+      requestSheetOpen = false;
+      celebrationSheetOpen = false;
+      lastOpenedBatchKey = null;
+    }
+  });
+
+  const visibleCelebrations = $derived(
+    home && home.celebrationsOn
+      ? home.unseenCelebrations.filter((item) => !dismissedCelebrationIds.has(item.id))
+      : []
+  );
+
+  const celebrationSummary = $derived(summarizeCelebrations(visibleCelebrations));
+  const activeBatchKey = $derived(celebrationSummary.celebrationIds.join(','));
+
+  $effect(() => {
+    if (home && home.celebrationsOn && activeBatchKey.length > 0) {
+      if (activeBatchKey !== lastOpenedBatchKey) {
+        lastOpenedBatchKey = activeBatchKey;
+        celebrationSheetOpen = true;
+      }
+    } else if (activeBatchKey.length === 0) {
+      lastOpenedBatchKey = null;
+    }
+  });
+
+  function setChoreBusy(choreId: string, busy: boolean): void {
+    if (busy) {
+      busyChoreIds.add(choreId);
+    } else {
+      busyChoreIds.delete(choreId);
+    }
+  }
+
+  function setRequestBusy(requestId: string, busy: boolean): void {
+    if (busy) {
+      busyRequestIds.add(requestId);
+    } else {
+      busyRequestIds.delete(requestId);
+    }
+  }
+
+  async function handleCheckChore(choreId: string): Promise<void> {
+    if (busyChoreIds.has(choreId)) {
+      return;
+    }
+    actionError = null;
+    setChoreBusy(choreId, true);
+    const result = await checkChoreRequest(choreId);
+    setChoreBusy(choreId, false);
+
+    if (!result.ok) {
+      actionError = result.error;
+      return;
+    }
+
+    recentCheckedChoreId = choreId;
+    await invalidateAll();
+  }
+
+  async function handleUndoCompletion(completionId: string, choreId: string): Promise<void> {
+    if (busyChoreIds.has(choreId)) {
+      return;
+    }
+    actionError = null;
+    setChoreBusy(choreId, true);
+    const result = await undoCompletionRequest(completionId);
+    setChoreBusy(choreId, false);
+
+    if (!result.ok) {
+      actionError = result.error;
+      return;
+    }
+
+    if (recentCheckedChoreId === choreId) {
+      recentCheckedChoreId = null;
+    }
+    await invalidateAll();
+  }
+
+  async function handleCancelRequest(requestId: string): Promise<void> {
+    if (busyRequestIds.has(requestId)) {
+      return;
+    }
+    actionError = null;
+    setRequestBusy(requestId, true);
+    const result = await cancelKidRequest(requestId);
+    setRequestBusy(requestId, false);
+
+    if (!result.ok) {
+      actionError = result.error;
+      return;
+    }
+
+    await invalidateAll();
+  }
+
+  async function handleToggleCelebrations(nextEnabled: boolean): Promise<void> {
+    if (togglingCelebrations) {
+      return;
+    }
+    actionError = null;
+    togglingCelebrations = true;
+    const result = await toggleCelebrationsRequest(nextEnabled);
+    togglingCelebrations = false;
+
+    if (!result.ok) {
+      actionError = result.error;
+      return;
+    }
+
+    await invalidateAll();
+  }
+
+  async function handleDismissCelebrations(): Promise<void> {
+    const ids = celebrationSummary.celebrationIds;
+    if (ids.length === 0) {
+      return;
+    }
+
+    for (const id of ids) {
+      dismissedCelebrationIds.add(id);
+    }
+    celebrationSheetOpen = false;
+
+    const result = await dismissCelebrationsRequest(ids);
+    if (!result.ok) {
+      actionError = result.error;
+      return;
+    }
+
+    await invalidateAll();
+  }
 </script>
 
 <svelte:head>
   <title>Home · ChoreDojo</title>
 </svelte:head>
 
-<section class="space-y-4">
-  <header class="rounded-2xl border border-accent/25 bg-accent-soft p-5">
-    <p class="text-xs font-semibold tracking-wide text-accent-strong uppercase">Today</p>
-    <h1 class="mt-1 text-2xl font-bold tracking-tight text-ink">
-      Hi{data.activeProfile ? `, ${data.activeProfile.name}` : ''}!
-    </h1>
-    <p class="mt-1 text-sm text-ink-secondary">
-      Your chores, habits, and balance tiles will appear right here.
-    </p>
-  </header>
+{#if home}
+  <div class="space-y-5" data-testid="kid-home">
+    <header class="flex items-end justify-between gap-3">
+      <div class="min-w-0">
+        <p class="text-xs font-semibold tracking-wide text-accent-strong uppercase">
+          {home.today}
+        </p>
+        <h1 class="mt-0.5 truncate text-2xl font-extrabold tracking-tight text-ink">
+          Hi, {home.kid.name}!
+        </h1>
+      </div>
+    </header>
 
-  <div class="rounded-2xl border border-border bg-surface p-6 text-center shadow-sm">
-    <p class="text-lg font-semibold text-ink">All done for today</p>
-    <p class="mt-2 text-sm text-ink-secondary">Daily chores and check-offs arrive in Phase 2.</p>
+    {#if actionError}
+      <div
+        role="alert"
+        class="flex items-center justify-between gap-2 rounded-xl border border-status-danger/30 bg-status-danger-soft px-3.5 py-2.5 text-sm font-medium text-status-danger"
+      >
+        <span class="min-w-0 break-words">{actionError}</span>
+        <button
+          type="button"
+          onclick={() => {
+            actionError = null;
+          }}
+          aria-label="Dismiss error"
+          class="inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-lg text-xs font-bold hover:bg-status-danger/10"
+        >
+          ✕
+        </button>
+      </div>
+    {/if}
+
+    <div data-testid="kid-home-tiles" class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+      <BalanceTile balanceTile={home.balanceTile} />
+      <TodayTile todayTile={home.todayTile} />
+      <BeltTile beltTile={home.beltTile} />
+      <GoalTile goalTile={home.goalTile} />
+    </div>
+
+    <ChoreList
+      chores={home.chores}
+      doneCount={home.todayTile.doneCount}
+      dueCount={home.todayTile.dueCount}
+      {busyChoreIds}
+      {recentCheckedChoreId}
+      onCheck={handleCheckChore}
+      onUndo={handleUndoCompletion}
+      onOpenRequest={() => {
+        requestSheetOpen = true;
+      }}
+    />
+
+    <PendingRequestsSection
+      requests={home.pendingRequests}
+      {busyRequestIds}
+      onCancel={handleCancelRequest}
+    />
+
+    <HabitsSection habits={home.habits} />
+
+    <CelebrationsToggle
+      celebrationsOn={home.celebrationsOn}
+      busy={togglingCelebrations}
+      onToggle={handleToggleCelebrations}
+    />
   </div>
-</section>
+
+  <RequestSheet
+    bind:open={requestSheetOpen}
+    accent={home.kid.color}
+    onCreated={async () => {
+      await invalidateAll();
+    }}
+  />
+
+  <ConfettiCelebrationSheet
+    bind:open={celebrationSheetOpen}
+    items={celebrationSummary.items}
+    oldBalanceCents={celebrationSummary.oldBalanceCents}
+    newBalanceCents={celebrationSummary.newBalanceCents}
+    title={celebrationSummary.title}
+    description={celebrationSummary.description}
+    accent={home.kid.color}
+    onDismiss={handleDismissCelebrations}
+  />
+{:else}
+  <section class="rounded-2xl border border-border bg-surface p-6 text-center shadow-sm">
+    <h1 class="text-lg font-bold text-ink">Choose a kid profile</h1>
+    <p class="mt-1 text-sm text-ink-secondary">Select a profile to view chores and balance.</p>
+  </section>
+{/if}

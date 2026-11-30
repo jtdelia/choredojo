@@ -1,5 +1,7 @@
 <script lang="ts">
-  import { Button, Separator } from 'bits-ui';
+  import { resolve } from '$app/paths';
+  import type { Pathname } from '$app/types';
+  import { Separator } from 'bits-ui';
   import type { PageData } from './$types';
 
   let { data }: { data: PageData } = $props();
@@ -14,8 +16,6 @@
     { name: 'Brown', swatchClass: 'bg-belt-brown' },
     { name: 'Black', swatchClass: 'bg-belt-black border border-border-strong' }
   ] as const;
-
-  let showPhaseNote = $state(false);
 </script>
 
 <svelte:head>
@@ -31,7 +31,7 @@
     <p
       class="inline-flex items-center rounded-full bg-accent-soft px-3 py-1 text-xs font-semibold tracking-wide text-accent"
     >
-      Phase 0 · Foundation
+      Family chore &amp; allowance dojo
     </p>
 
     <h1 class="mt-4 text-3xl font-bold tracking-tight text-ink">ChoreDojo</h1>
@@ -53,9 +53,9 @@
         <div class="min-w-0 space-y-0.5">
           <p class="font-medium text-ink">
             {#if data.familyStatus.setupNeeded}
-              Firestore connected · Setup needed
+              Ready for first-run family setup
             {:else}
-              Firestore connected · Family ready
+              Family ready · Sign in or link a kid device
             {/if}
           </p>
         </div>
@@ -63,8 +63,8 @@
         <span aria-hidden="true" class="mt-1 h-2 w-2 shrink-0 rounded-full bg-status-warning"
         ></span>
         <div class="min-w-0 space-y-0.5">
-          <p class="font-medium text-ink">Firestore unavailable</p>
-          <p class="text-ink-muted">Preview mode without a live database connection</p>
+          <p class="font-medium text-ink">Database unavailable</p>
+          <p class="text-ink-muted">Check your Firestore connection and try again</p>
         </div>
       {/if}
     </div>
@@ -72,7 +72,7 @@
     <div aria-label="Belt ladder" class="space-y-2.5">
       <div class="flex items-center justify-between text-xs font-medium text-ink-muted">
         <span>Belt ladder</span>
-        <span>Light &amp; dark tokens</span>
+        <span>White to Black</span>
       </div>
       <ol class="grid grid-cols-8 gap-1.5">
         {#each belts as belt (belt.name)}
@@ -86,25 +86,22 @@
       </ol>
     </div>
 
-    <div class="mt-6">
-      <Button.Root
-        type="button"
-        onclick={() => {
-          showPhaseNote = !showPhaseNote;
-        }}
+    <div class="mt-6 space-y-3">
+      <a
+        href={resolve('/login')}
         class="inline-flex min-h-[44px] w-full items-center justify-center rounded-xl bg-accent px-4 py-2.5 text-sm font-semibold text-on-accent transition-colors hover:bg-accent-strong focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
       >
-        Ready for setup
-      </Button.Root>
+        {data.familyStatus.state === 'ready' && data.familyStatus.setupNeeded
+          ? 'Sign in to set up family'
+          : 'Sign in as parent'}
+      </a>
 
-      {#if showPhaseNote}
-        <p
-          class="mt-3 rounded-xl border border-border bg-surface-subtle px-3.5 py-2.5 text-sm text-ink-secondary"
-        >
-          First-run family setup arrives in Phase 1. Theme colors follow your system appearance
-          automatically.
-        </p>
-      {/if}
+      <a
+        href={resolve('/join' as Pathname)}
+        class="inline-flex min-h-[44px] w-full items-center justify-center rounded-xl border border-border-strong bg-surface px-4 py-2.5 text-sm font-semibold text-ink transition-colors hover:bg-surface-subtle focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+      >
+        Link a kid device
+      </a>
     </div>
   </section>
 </main>

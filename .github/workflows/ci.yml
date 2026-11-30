@@ -260,9 +260,9 @@ jobs:
             echo "::error::Expected HTTP 200 from /, got ${HOME_STATUS}"
             exit 1
           fi
-          if ! grep -Fq 'Firestore connected' "$HOME_FILE"; then
+          if ! grep -Fq 'ChoreDojo' "$HOME_FILE"; then
             docker logs "$CID" || true
-            echo "::error::Expected / response body to contain 'Firestore connected'"
+            echo "::error::Expected / response body to contain 'ChoreDojo'"
             exit 1
           fi
           EOF

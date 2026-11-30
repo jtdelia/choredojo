@@ -1,0 +1,567 @@
+import { isActionFailure, isHttpError, isRedirect } from '@sveltejs/kit';
+import { afterAll, beforeEach, describe, expect, it } from 'vitest';
+import { createGoogleIdTokenVerifier, SESSION_COOKIE_NAME } from '$lib/server/auth';
+import {
+  createFamilyService,
+  type DeviceSessionView,
+  type FamilyService,
+  type MemberView,
+  type SessionContext
+} from '$lib/server/family-service';
+import { createFamilyStore, disposeRuntimeAdminApp } from '$lib/server/store';
+import { createFakeClock, type FakeClock } from '$lib/server/testing/clock';
+import {
+  clearEmulators,
+  disposeTestAdminApp,
+  getEmulatorConfig,
+  getTestAuth,
+  getTestFirestore
+} from '$lib/server/testing/emulators';
+import { actions, load } from './+page.server';
+
+const FAST_PIN_PARAMS = { t: 1, m: 1024, p: 1, dkLen: 32 };
+
+async function issueEmulatorGoogleIdToken(email: string, displayName = 'Alex'): Promise<string> {
+  const { authHost } = getEmulatorConfig();
+  const postBody = new URLSearchParams({
+    id_token: JSON.stringify({
+      sub: `google-${email}`,
+      email,
+      email_verified: true,
+      name: displayName
+    }),
+    providerId: 'google.com'
+  }).toString();
+
+  const response = await fetch(
+    `http://${authHost}/identitytoolkit.googleapis.com/v1/accounts:signInWithIdp?key=fake-api-key`,
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        postBody,
+        requestUri: 'http://localhost',
+        returnIdpCredential: true,
+        returnSecureToken: true
+      })
+    }
+  );
+  if (!response.ok) {
+    throw new Error(`Emulator signInWithIdp failed: ${await response.text()}`);
+  }
+  const data = (await response.json()) as { idToken: string };
+  return data.idToken;
+}
+
+function createHarness(initialIso = '2026-06-15T18:00:00.000Z'): {
+  clock: FakeClock;
+  service: FamilyService;
+} {
+  const clock = createFakeClock(initialIso);
+  const service = createFamilyService({
+    store: createFamilyStore(getTestFirestore()),
+    clock,
+    defaultTimezone: 'America/Los_Angeles',
+    googleVerifier: createGoogleIdTokenVerifier({
+      auth: getTestAuth(),
+      allowlist: ['mom@example.com', 'dad@example.com']
+    }),
+    allowlistedParentEmails: ['mom@example.com', 'dad@example.com'],
+    pinHashParams: FAST_PIN_PARAMS
+  });
+  return { clock, service };
+}
+
+function makeCookieJar(initialToken?: string) {
+  const store = new Map<string, { value: string; options: Record<string, unknown> }>();
+  if (initialToken) {
+    store.set(SESSION_COOKIE_NAME, { value: initialToken, options: {} });
+  }
+  return {
+    store,
+    cookies: {
+      get(name: string) {
+        return store.get(name)?.value;
+      },
+      set(name: string, value: string, options: Record<string, unknown>) {
+        store.set(name, { value, options });
+      },
+      delete(name: string) {
+        store.delete(name);
+      }
+    }
+  };
+}
+
+function makeActionEvent(params: {
+  service: FamilyService;
+  session: SessionContext | null;
+  fields?: Record<string, string>;
+  url?: string;
+  cookieToken?: string;
+}) {
+  const formData = new FormData();
+  for (const [key, value] of Object.entries(params.fields ?? {})) {
+    formData.set(key, value);
+  }
+  const targetUrl = params.url ?? 'https://choredojo.run.app/family';
+  const jar = makeCookieJar(params.cookieToken);
+
+  const event = {
+    request: new Request(targetUrl, {
+      method: 'POST',
+      body: formData
+    }),
+    url: new URL(targetUrl),
+    locals: {
+      familyService: params.service,
+      session: params.session,
+      rawSessionToken: params.cookieToken ?? null
+    },
+    cookies: jar.cookies
+  } as unknown as Parameters<typeof actions.addKid>[0];
+
+  return { event, jar };
+}
+
+async function seedFamily(service: FamilyService) {
+  const idToken = await issueEmulatorGoogleIdToken('mom@example.com', 'Alex');
+  const signIn = await service.signInWithGoogle(idToken);
+  const setup = await service.completeSetup(signIn.session, {
+    familyName: 'The Dojos',
+    timezone: 'America/Los_Angeles',
+    parent: { name: 'Alex', color: 'ember', avatar: 'A', pin: '1234' },
+    kids: [{ name: 'Riley', color: 'ocean', avatar: 'R', pin: '2468' }]
+  });
+  return { signIn, setup };
+}
+
+describe('/family server load and actions (integration)', () => {
+  beforeEach(async () => {
+    await clearEmulators();
+  });
+
+  afterAll(async () => {
+    await Promise.all([disposeTestAdminApp(), disposeRuntimeAdminApp()]);
+  });
+
+  it('loads full family settings for parents and rejects unauthenticated or non-parent callers', async () => {
+    const { service } = createHarness();
+    const { setup } = await seedFamily(service);
+
+    // Trigger failed PIN attempts on Riley via a board session so load reflects pinFails & lockout
+    const idToken2 = await issueEmulatorGoogleIdToken('mom@example.com', 'Alex');
+    const secondSignIn = await service.signInWithGoogle(idToken2);
+    const board = await service.markDeviceAsFamilyBoard(secondSignIn.session);
+    for (let i = 0; i < 5; i++) {
+      await expect(
+        service.switchProfile(board.session, setup.kids[0].id, '0000')
+      ).rejects.toThrow();
+    }
+
+    const data = await load({
+      locals: { familyService: service, session: setup.session }
+    } as Parameters<typeof load>[0]);
+
+    if (!data) {
+      throw new Error('Expected /family load data');
+    }
+
+    expect(data.family.name).toBe('The Dojos');
+    expect(data.family.timezone).toBe('America/Los_Angeles');
+    expect(data.allowlistedParentEmails).toEqual(['mom@example.com', 'dad@example.com']);
+    expect(data.timezones).toContain('America/Los_Angeles');
+    expect(data.timezones).toContain('UTC');
+    expect(data.beltLadder).toHaveLength(8);
+    expect(data.devices.some((device: DeviceSessionView) => device.isCurrent)).toBe(true);
+    expect(data.devices.some((device: DeviceSessionView) => device.kind === 'board')).toBe(true);
+
+    const riley = data.activeMembers.find((member: MemberView) => member.name === 'Riley');
+    expect(riley?.pinFails).toBe(5);
+    expect(riley?.pinLockout.locked).toBe(true);
+
+    // Unauthenticated redirects to /login
+    let unauthThrown: unknown = null;
+    try {
+      await load({
+        locals: { familyService: service, session: null }
+      } as Parameters<typeof load>[0]);
+    } catch (err) {
+      unauthThrown = err;
+    }
+    expect(isRedirect(unauthThrown)).toBe(true);
+    if (isRedirect(unauthThrown)) {
+      expect(unauthThrown.location).toBe('/login');
+    }
+
+    // Kid session receives 403
+    const link = await service.createDeviceLinkCode(setup.session, {
+      lockedKidId: setup.kids[0].id
+    });
+    const kidDevice = await service.redeemDeviceLinkCode(link.code);
+    let kidThrown: unknown = null;
+    try {
+      await load({
+        locals: { familyService: service, session: kidDevice.session }
+      } as Parameters<typeof load>[0]);
+    } catch (err) {
+      kidThrown = err;
+    }
+    expect(isHttpError(kidThrown, 403)).toBe(true);
+  });
+
+  it('adds a kid, edits members, and resets PIN clearing failed attempts and lockouts', async () => {
+    const { service } = createHarness();
+    const { setup } = await seedFamily(service);
+
+    // Add kid
+    const addReq = makeActionEvent({
+      service,
+      session: setup.session,
+      fields: {
+        name: 'Sam',
+        age: '7',
+        color: 'forest',
+        avatar: '🐸',
+        pin: '1357'
+      }
+    });
+    const addRes = await actions.addKid(addReq.event);
+    expect(isActionFailure(addRes)).toBe(false);
+    expect(addRes).toMatchObject({ action: 'addKid', success: true });
+
+    // Invalid addKid fails with 400 and never echoes PIN
+    const badAddReq = makeActionEvent({
+      service,
+      session: setup.session,
+      fields: {
+        name: 'Sam',
+        age: '7',
+        color: 'forest',
+        avatar: '🐸',
+        pin: '12'
+      }
+    });
+    const badAddRes = await actions.addKid(badAddReq.event);
+    expect(isActionFailure(badAddRes)).toBe(true);
+    if (isActionFailure(badAddRes)) {
+      expect(badAddRes.status).toBe(400);
+      expect(JSON.stringify(badAddRes.data)).not.toContain('"pin"');
+    }
+
+    // Lock Riley via failed PIN attempts, then edit & reset PIN
+    const idToken2 = await issueEmulatorGoogleIdToken('mom@example.com', 'Alex');
+    const secondSignIn = await service.signInWithGoogle(idToken2);
+    const board = await service.markDeviceAsFamilyBoard(secondSignIn.session);
+    for (let i = 0; i < 5; i++) {
+      await expect(
+        service.switchProfile(board.session, setup.kids[0].id, '9999')
+      ).rejects.toThrow();
+    }
+
+    const updateKidReq = makeActionEvent({
+      service,
+      session: setup.session,
+      fields: {
+        memberId: setup.kids[0].id,
+        role: 'kid',
+        name: 'Riley J',
+        age: '10',
+        color: 'berry',
+        avatar: '🦊',
+        pin: '4321'
+      }
+    });
+    const updateKidRes = await actions.updateMember(updateKidReq.event);
+    expect(isActionFailure(updateKidRes)).toBe(false);
+    expect(updateKidRes).toMatchObject({ action: 'updateMember', success: true });
+
+    const settings = await service.getFamilySettings(setup.session);
+    const updatedRiley = settings.activeMembers.find((member) => member.id === setup.kids[0].id);
+    expect(updatedRiley).toMatchObject({
+      name: 'Riley J',
+      age: 10,
+      color: 'berry',
+      avatar: '🦊',
+      pinFails: 0,
+      pinLockout: { locked: false, attempts: 0 }
+    });
+
+    // New PIN works immediately on the board
+    const switched = await service.switchProfile(board.session, setup.kids[0].id, '4321');
+    expect(switched.activeMemberId).toBe(setup.kids[0].id);
+
+    // Edit parent without changing PIN
+    const updateParentReq = makeActionEvent({
+      service,
+      session: setup.session,
+      fields: {
+        memberId: setup.parent.id,
+        role: 'parent',
+        name: 'Alex P',
+        color: 'teal',
+        avatar: '⭐',
+        pin: ''
+      }
+    });
+    const updateParentRes = await actions.updateMember(updateParentReq.event);
+    expect(isActionFailure(updateParentRes)).toBe(false);
+    const updatedSettings = await service.getFamilySettings(setup.session);
+    expect(
+      updatedSettings.activeMembers.find((member) => member.id === setup.parent.id)
+    ).toMatchObject({
+      name: 'Alex P',
+      color: 'teal',
+      avatar: '⭐'
+    });
+  });
+
+  it('archives a kid and permanently deletes an archived kid while rejecting invalid deletes', async () => {
+    const { service } = createHarness();
+    const { setup } = await seedFamily(service);
+    const kidId = setup.kids[0].id;
+
+    // Cannot permanently delete an active kid
+    const activeDeleteReq = makeActionEvent({
+      service,
+      session: setup.session,
+      fields: { kidId }
+    });
+    const activeDeleteRes = await actions.deleteArchivedKid(activeDeleteReq.event);
+    expect(isActionFailure(activeDeleteRes)).toBe(true);
+    if (isActionFailure(activeDeleteRes)) {
+      expect(activeDeleteRes.status).toBe(409);
+    }
+
+    // Cannot archive a parent
+    const archiveParentReq = makeActionEvent({
+      service,
+      session: setup.session,
+      fields: { kidId: setup.parent.id }
+    });
+    const archiveParentRes = await actions.archiveKid(archiveParentReq.event);
+    expect(isActionFailure(archiveParentRes)).toBe(true);
+    if (isActionFailure(archiveParentRes)) {
+      expect(archiveParentRes.status).toBe(409);
+    }
+
+    // Archive kid
+    const archiveReq = makeActionEvent({
+      service,
+      session: setup.session,
+      fields: { kidId }
+    });
+    const archiveRes = await actions.archiveKid(archiveReq.event);
+    expect(isActionFailure(archiveRes)).toBe(false);
+
+    let settings = await service.getFamilySettings(setup.session);
+    expect(settings.activeMembers.some((member) => member.id === kidId)).toBe(false);
+    expect(settings.archivedMembers.some((member) => member.id === kidId)).toBe(true);
+
+    // Permanently delete archived kid
+    const deleteReq = makeActionEvent({
+      service,
+      session: setup.session,
+      fields: { kidId }
+    });
+    const deleteRes = await actions.deleteArchivedKid(deleteReq.event);
+    expect(isActionFailure(deleteRes)).toBe(false);
+
+    settings = await service.getFamilySettings(setup.session);
+    expect(settings.archivedMembers.some((member) => member.id === kidId)).toBe(false);
+  });
+
+  it('updates timezone and belt ladder with validation', async () => {
+    const { service } = createHarness();
+    const { setup } = await seedFamily(service);
+
+    const tzReq = makeActionEvent({
+      service,
+      session: setup.session,
+      fields: { timezone: 'America/New_York' }
+    });
+    const tzRes = await actions.updateTimezone(tzReq.event);
+    expect(isActionFailure(tzRes)).toBe(false);
+
+    const badTzReq = makeActionEvent({
+      service,
+      session: setup.session,
+      fields: { timezone: 'Mars/Olympus_Mons' }
+    });
+    const badTzRes = await actions.updateTimezone(badTzReq.event);
+    expect(isActionFailure(badTzRes)).toBe(true);
+    if (isActionFailure(badTzRes)) {
+      expect(badTzRes.status).toBe(400);
+    }
+
+    const ladderReq = makeActionEvent({
+      service,
+      session: setup.session,
+      fields: {
+        belt_white: '0',
+        belt_yellow: '5',
+        belt_orange: '15',
+        belt_green: '30',
+        belt_blue: '60',
+        belt_purple: '90',
+        belt_brown: '130',
+        belt_black: '180'
+      }
+    });
+    const ladderRes = await actions.updateBeltLadder(ladderReq.event);
+    expect(isActionFailure(ladderRes)).toBe(false);
+
+    const badLadderReq = makeActionEvent({
+      service,
+      session: setup.session,
+      fields: {
+        belt_white: '0',
+        belt_yellow: '20',
+        belt_orange: '10',
+        belt_green: '30',
+        belt_blue: '60',
+        belt_purple: '90',
+        belt_brown: '130',
+        belt_black: '180'
+      }
+    });
+    const badLadderRes = await actions.updateBeltLadder(badLadderReq.event);
+    expect(isActionFailure(badLadderRes)).toBe(true);
+    if (isActionFailure(badLadderRes)) {
+      expect(badLadderRes.status).toBe(400);
+    }
+
+    const settings = await service.getFamilySettings(setup.session);
+    expect(settings.family.timezone).toBe('America/New_York');
+    expect(settings.beltLadder.find((step) => step.id === 'black')?.minPerfectDays).toBe(180);
+  });
+
+  it('creates link codes, revokes devices, and marks current device as a Family board', async () => {
+    const { service } = createHarness();
+    const { signIn, setup } = await seedFamily(service);
+
+    // Create link code locked to Riley
+    const codeReq = makeActionEvent({
+      service,
+      session: setup.session,
+      fields: { lockedKidId: setup.kids[0].id }
+    });
+    const codeRes = await actions.createLinkCode(codeReq.event);
+    expect(isActionFailure(codeRes)).toBe(false);
+    expect(codeRes).toMatchObject({
+      action: 'createLinkCode',
+      success: true,
+      linkCode: {
+        lockedKidId: setup.kids[0].id
+      }
+    });
+
+    const generatedCode =
+      codeRes && !isActionFailure(codeRes) && 'linkCode' in codeRes && codeRes.linkCode
+        ? codeRes.linkCode.code
+        : '';
+    expect(generatedCode).toMatch(/^\d{6}$/);
+
+    // Redeem the generated link code and then revoke that kid device
+    const kidDevice = await service.redeemDeviceLinkCode(generatedCode);
+    const revokeOtherReq = makeActionEvent({
+      service,
+      session: setup.session,
+      fields: { sessionId: kidDevice.session.sessionId }
+    });
+    const revokeOtherRes = await actions.revokeDevice(revokeOtherReq.event);
+    expect(isActionFailure(revokeOtherRes)).toBe(false);
+    expect(await service.resolveSession(kidDevice.token)).toBeNull();
+
+    // Mark current parent device as a Family board -> replaces cookie & redirects to /board
+    const boardReq = makeActionEvent({
+      service,
+      session: setup.session,
+      cookieToken: signIn.token,
+      fields: { label: 'Fridge tablet' }
+    });
+    let boardThrown: unknown = null;
+    try {
+      await actions.markFamilyBoard(boardReq.event);
+    } catch (err) {
+      boardThrown = err;
+    }
+
+    expect(isRedirect(boardThrown)).toBe(true);
+    if (isRedirect(boardThrown)) {
+      expect(boardThrown.status).toBe(303);
+      expect(boardThrown.location).toBe('/board');
+    }
+
+    const newBoardCookie = boardReq.jar.store.get(SESSION_COOKIE_NAME);
+    expect(newBoardCookie).toBeDefined();
+    expect(newBoardCookie!.value).not.toBe(signIn.token);
+    expect(newBoardCookie!.options).toMatchObject({
+      httpOnly: true,
+      sameSite: 'lax',
+      path: '/',
+      secure: true
+    });
+
+    // Old parent session revoked; new session is a board session
+    expect(await service.resolveSession(signIn.token)).toBeNull();
+    const resolvedBoard = await service.resolveSession(newBoardCookie!.value);
+    expect(resolvedBoard).toMatchObject({
+      kind: 'board',
+      activeMemberId: null,
+      canAccessParent: false
+    });
+
+    // Revoking current device clears cookie and redirects to /login
+    const idToken2 = await issueEmulatorGoogleIdToken('mom@example.com', 'Alex');
+    const freshSignIn = await service.signInWithGoogle(idToken2);
+    const revokeSelfReq = makeActionEvent({
+      service,
+      session: freshSignIn.session,
+      cookieToken: freshSignIn.token,
+      fields: { sessionId: freshSignIn.session.sessionId }
+    });
+    let selfRevokeThrown: unknown = null;
+    try {
+      await actions.revokeDevice(revokeSelfReq.event);
+    } catch (err) {
+      selfRevokeThrown = err;
+    }
+    expect(isRedirect(selfRevokeThrown)).toBe(true);
+    if (isRedirect(selfRevokeThrown)) {
+      expect(selfRevokeThrown.location).toBe('/login');
+    }
+    expect(revokeSelfReq.jar.store.get(SESSION_COOKIE_NAME)?.options.maxAge).toBe(0);
+    expect(await service.resolveSession(freshSignIn.token)).toBeNull();
+  });
+
+  it('blocks non-parent sessions from mutating /family actions with 403', async () => {
+    const { service } = createHarness();
+    const { setup } = await seedFamily(service);
+    const link = await service.createDeviceLinkCode(setup.session, {
+      lockedKidId: setup.kids[0].id
+    });
+    const kidDevice = await service.redeemDeviceLinkCode(link.code);
+
+    const kidTzReq = makeActionEvent({
+      service,
+      session: kidDevice.session,
+      fields: { timezone: 'UTC' }
+    });
+    const kidTzRes = await actions.updateTimezone(kidTzReq.event);
+    expect(isActionFailure(kidTzRes)).toBe(true);
+    if (isActionFailure(kidTzRes)) {
+      expect(kidTzRes.status).toBe(403);
+    }
+
+    const kidBoardReq = makeActionEvent({
+      service,
+      session: kidDevice.session
+    });
+    const kidBoardRes = await actions.markFamilyBoard(kidBoardReq.event);
+    expect(isActionFailure(kidBoardRes)).toBe(true);
+    if (isActionFailure(kidBoardRes)) {
+      expect(kidBoardRes.status).toBe(403);
+    }
+  });
+});

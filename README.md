@@ -14,8 +14,8 @@ Families deploy published release images from `ghcr.io/jtdelia/choredojo`—you 
 
 - A Google Cloud account with an active billing account
 - [Google Cloud CLI (`gcloud`)](https://cloud.google.com/sdk/docs/install)
-- Node.js (LTS, `>=22.12.0`) and npm (used by `npx firebase deploy` for `firestore.rules`)
-- `git` and `make`
+- Node.js (LTS, `>=22.12.0`) and npm (used by `npx firebase` for Firebase project setup, web app config, and `firestore.rules`)
+- `curl`, `git`, and `make`
 
 Clone the repository and install CLI dependencies:
 
@@ -50,9 +50,34 @@ If you already created an empty project with billing enabled in the Google Cloud
 
 > **Note on region:** `GCP_REGION` defaults to `us-west1`. Once `make deploy` creates the Firestore database, its location cannot be changed.
 
-### 2. Configure Google sign-in OAuth client (Phase 1)
+### 2. Configure Google sign-in OAuth client
 
-> **Placeholder — added in Phase 1:** Google sign-in for parents uses Firebase Authentication and Identity Platform with a web OAuth client. Phase 1 will add the Google Cloud console steps here (configuring the OAuth consent screen, creating the web OAuth client, and adding the OAuth variables to `.env`). Skip this step for Phase 0.
+Parents sign in with their Google accounts through Firebase Authentication / Identity Platform, restricted to the emails you list in `PARENT_EMAILS`. Creating the Web OAuth 2.0 client is a one-time manual step in the Google Cloud console.
+
+#### 2a. Set up the OAuth consent screen
+
+1. Open [Google Cloud Console → Google Auth Platform → Overview](https://console.cloud.google.com/auth/overview) and make sure your ChoreDojo project (`GCP_PROJECT_ID`) is selected in the top project switcher.
+2. Click **Get started** (or open **Branding** and **Audience** if you already started setup) and fill in:
+   - **App name:** `ChoreDojo`
+   - **User support email:** your Google account email
+   - **Audience:** choose **External** for personal `@gmail.com` accounts (choose **Internal** only if every parent uses the same Google Workspace organization)
+   - **Contact information:** your Google account email
+3. Accept the policy and click **Create**.
+4. Leave the publishing status in **Testing** (no Google app verification is needed for a single family, and Testing supports up to 100 test users). Open **Audience → Test users**, click **Add users**, and add every parent Google email address that you will include in `PARENT_EMAILS`.
+
+#### 2b. Create the Web OAuth 2.0 client
+
+1. In Google Cloud Console, go to **Google Auth Platform → Clients** (or **APIs & Services → Credentials**) and click **Create client** (or **Create Credentials → OAuth client ID**).
+2. Set **Application type** to **Web application** and **Name** to `ChoreDojo Web`.
+3. Under **Authorized redirect URIs**, click **Add URI** and add:
+   ```text
+   https://<your-project-id>.firebaseapp.com/__/auth/handler
+   ```
+   Replace `<your-project-id>` with your `GCP_PROJECT_ID` (for example, `https://choredojo-family.firebaseapp.com/__/auth/handler`).
+4. Click **Create**.
+5. Copy the generated **Client ID** (ends with `.apps.googleusercontent.com`) and **Client secret**. Keep both strictly in your local gitignored `.env` file in step 3 below—never commit them to git.
+
+> **After your first `make deploy` (required for same-origin `/__/auth/handler` on Safari / iOS home-screen apps):** Once step 4 prints your Cloud Run App URL (for example, `https://choredojo-xxxx.a.run.app`), return to **Google Auth Platform → Clients → ChoreDojo Web**, add `<your-app-url>/__/auth/handler` under **Authorized redirect URIs**, and click **Save**.
 
 ### 3. Create `.env`
 
@@ -62,13 +87,16 @@ Copy the example config file (`.env` is gitignored):
 cp .env.example .env
 ```
 
-Edit `.env` with your values:
+Edit `.env` with your values (including `PARENT_EMAILS`, `GOOGLE_OAUTH_CLIENT_ID`, and `GOOGLE_OAUTH_CLIENT_SECRET` from step 2):
 
 ```dotenv
 GCP_PROJECT_ID=choredojo-family
 GCP_REGION=us-west1
 SERVICE_NAME=choredojo
 APP_VERSION=v0.0.1
+PARENT_EMAILS=parent1@example.com,parent2@example.com
+GOOGLE_OAUTH_CLIENT_ID=your-google-oauth-client-id.apps.googleusercontent.com
+GOOGLE_OAUTH_CLIENT_SECRET=your-google-oauth-client-secret
 TZ_DEFAULT=America/Los_Angeles
 
 # Optional: creates a $5/month budget alert scoped to this project.
@@ -87,7 +115,9 @@ All variables supported by `.env.example` and `scripts/deploy.sh`:
 | `APP_VERSION` | No | `v0.0.1` | Release tag to deploy from `ghcr.io` (ignored when `IMAGE` is set) |
 | `IMAGE_REPOSITORY` | No | `jtdelia/choredojo` | OCI repository path under `ghcr.io`; override only if deploying releases from a fork |
 | `IMAGE` | No | — | Full container image URI override (for example, a developer build in your own Artifact Registry) |
-| `PARENT_EMAILS` | No | — | Comma-separated allowlisted parent Google account email addresses (`PARENT_EMAILS`); optional in Phase 0, used in Phase 1 |
+| `PARENT_EMAILS` | Recommended | — | Comma-separated allowlisted parent Google account email addresses; only listed addresses can sign in as parents |
+| `GOOGLE_OAUTH_CLIENT_ID` | With secret | — | Web OAuth 2.0 client ID (`*.apps.googleusercontent.com`) from step 2; must be paired with `GOOGLE_OAUTH_CLIENT_SECRET` |
+| `GOOGLE_OAUTH_CLIENT_SECRET` | With client ID | — | Web OAuth 2.0 client secret from step 2; kept strictly in gitignored `.env`, sent only to Identity Platform during `make deploy`, and never passed to Cloud Run or client bundles |
 | `TZ_DEFAULT` | No | `UTC` | Default IANA time zone (`TZ_DEFAULT`) used before first-run setup (for example, `America/Los_Angeles`) |
 | `BILLING_ACCOUNT_ID` | No | — | Google Cloud billing account ID (`XXXXXX-XXXXXX-XXXXXX`); when set, creates an optional monthly budget alert in `USD` (requires a USD billing account) |
 | `MONTHLY_BUDGET_USD` | No | `5` | Monthly budget alert threshold in whole `USD` (used when `BILLING_ACCOUNT_ID` is set; requires a USD billing account) |
@@ -106,15 +136,17 @@ Then run the idempotent deployment script:
 make deploy
 ```
 
-On a fresh project, `scripts/deploy.sh` enables the required Google Cloud APIs and idempotently provisions or updates:
+On a fresh project, `scripts/deploy.sh` enables the required Google Cloud APIs (including Firebase and Identity Platform) and idempotently provisions or updates:
 
-- A Cloud Firestore Native database (`(default)`) with server-side `--delete-protection` (never destructive) and deny-all client security rules from `firestore.rules`
+- A Cloud Firestore Native database (`(default)`) with server-side `--delete-protection` (never destructive)
+- Firebase enabled on the GCP project, deny-all client security rules from `firestore.rules`, and a Firebase web app (`${SERVICE_NAME}-web`) whose public SDK config (`PUBLIC_FIREBASE_API_KEY`, `PUBLIC_FIREBASE_AUTH_DOMAIN`, `PUBLIC_FIREBASE_PROJECT_ID`, `PUBLIC_FIREBASE_APP_ID`) is passed to Cloud Run
 - An Artifact Registry Docker remote repository (`${SERVICE_NAME}-ghcr`) proxying `https://ghcr.io` (Cloud Run cannot pull from `ghcr.io` directly), with an active cleanup policy (`--no-dry-run`: keep 3 recent versions, delete cached images older than 30 days)
 - A least-privilege Cloud Run runtime service account (`${SERVICE_NAME}-runtime`) granted only `roles/datastore.user`
-- The Cloud Run service with request-based billing (0–2 instances, 512 MiB memory, 1 vCPU, startup probe on `/healthz`) and public invoker access
+- The Cloud Run service with request-based billing (0–2 instances, 512 MiB memory, 1 vCPU, startup probe on `/healthz`), public invoker access, and public Firebase web SDK config env vars (`GOOGLE_OAUTH_CLIENT_SECRET` is never passed to Cloud Run)
+- Identity Platform initialized with the Google sign-in provider (using `GOOGLE_OAUTH_CLIENT_ID` and `GOOGLE_OAUTH_CLIENT_SECRET` when configured) and authorized domains including `localhost`, `<project-id>.firebaseapp.com`, `<project-id>.web.app`, and the deployed Cloud Run `run.app` hostname
 - An optional monthly USD budget alert (50%, 90%, 100% current spend + 100% forecasted spend) scoped to the project when `BILLING_ACCOUNT_ID` is set
 
-When deployment finishes, `make deploy` prints the `run.app` URL and `/healthz` URL. Verify the health endpoint:
+When deployment finishes, `make deploy` prints the `run.app` URL, `/healthz` URL, and the OAuth redirect URIs (`https://<project-id>.firebaseapp.com/__/auth/handler` and `<your-app-url>/__/auth/handler`). Add `<your-app-url>/__/auth/handler` to your Web OAuth client's **Authorized redirect URIs** in Google Cloud Console (step 2b), then verify the health endpoint:
 
 ```sh
 curl -fsS "<your-app-url>/healthz"

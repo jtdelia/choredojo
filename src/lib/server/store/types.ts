@@ -1,0 +1,405 @@
+import type {
+  AccentColorId,
+  BeltId,
+  BeltStep,
+  ChoreMode,
+  ChoreRepeat,
+  LocalDay,
+  MemberRole,
+  PinLockoutState,
+  SessionKind,
+  StarterChorePreset,
+  StarterHabitPreset,
+  Weekday
+} from '$lib/server/domain';
+
+export const FAMILY_DOC_PATH = 'family/main';
+
+export const COLLECTIONS = Object.freeze({
+  members: 'members',
+  chores: 'chores',
+  completions: 'completions',
+  requests: 'requests',
+  cashouts: 'cashouts',
+  goals: 'goals',
+  habits: 'habits',
+  habitChecks: 'habitChecks',
+  ledger: 'ledger',
+  days: 'days',
+  celebrations: 'celebrations',
+  sessions: 'sessions',
+  deviceLinks: 'deviceLinks',
+  jobRuns: 'jobRuns',
+  rateLimits: 'rateLimits'
+});
+
+export type StoreErrorCode =
+  | 'family_already_exists'
+  | 'family_not_found'
+  | 'member_not_found'
+  | 'member_not_kid'
+  | 'member_not_archived'
+  | 'member_email_conflict'
+  | 'session_not_found'
+  | 'device_link_already_exists'
+  | 'device_link_not_found'
+  | 'device_link_used'
+  | 'device_link_expired'
+  | 'invalid_document';
+
+export class StoreError extends Error {
+  readonly code: StoreErrorCode;
+
+  constructor(code: StoreErrorCode, message: string) {
+    super(message);
+    this.name = 'StoreError';
+    this.code = code;
+  }
+}
+
+export interface FamilyRecord {
+  name: string;
+  timezone: string;
+  rev: number;
+  beltLadder: BeltStep[];
+  lastRolledOverDate?: LocalDay;
+  createdAt?: string;
+}
+
+export interface MemberAllowance {
+  cents: number;
+  payday?: Weekday;
+}
+
+export interface MemberStreak {
+  current: number;
+  best: number;
+}
+
+export interface MemberRecord {
+  id: string;
+  role: MemberRole;
+  name: string;
+  age?: number;
+  color: AccentColorId;
+  avatar: string;
+  email?: string;
+  pinHash: string;
+  pinFails: number;
+  pinLockedUntil: string | null;
+  pinLockedPermanent: boolean;
+  celebrationsOn: boolean;
+  archivedAt?: string;
+  allowance: MemberAllowance;
+  vaultPct: number;
+  minCashoutCents: number;
+  allowNegative: boolean;
+  habitIds: string[];
+  spendableCents: number;
+  vaultCents: number;
+  streak: MemberStreak;
+  perfectDays: number;
+  belt: BeltId;
+  badges: Record<string, string>;
+  createdAt: string;
+}
+
+export interface ChoreRecord {
+  id: string;
+  name: string;
+  icon: string;
+  rewardCents: number;
+  enabled: boolean;
+  mode: ChoreMode;
+  kidIds: string[];
+  repeat: ChoreRepeat;
+  days: Weekday[];
+  startsOn?: LocalDay;
+  endsOn?: LocalDay;
+  onceOn?: LocalDay;
+  penaltyCents?: number;
+  archivedAt?: string;
+}
+
+export interface HabitRecord {
+  id: string;
+  name: string;
+  icon: string;
+  starter: boolean;
+  archivedAt?: string;
+}
+
+export interface SessionRecord {
+  id: string;
+  tokenHash: string;
+  kind: SessionKind;
+  memberId: string | null;
+  lockedKidId: string | null;
+  activeMemberId: string | null;
+  parentUnlockedAt: string | null;
+  expiresAt: string;
+  lastSeenAt: string;
+  createdAt: string;
+  email?: string;
+  displayName?: string;
+  label?: string;
+}
+
+export interface DeviceLinkRecord {
+  codeHash: string;
+  lockedKidId: string | null;
+  expiresAt: string;
+  usedAt: string | null;
+  createdAt: string;
+  createdBy: string;
+}
+
+export interface ExportedDocument extends Record<string, unknown> {
+  id: string;
+}
+
+export interface FamilyDataExport {
+  family: FamilyRecord | null;
+  members: MemberRecord[];
+  chores: ChoreRecord[];
+  completions: ExportedDocument[];
+  requests: ExportedDocument[];
+  cashouts: ExportedDocument[];
+  goals: ExportedDocument[];
+  habits: HabitRecord[];
+  habitChecks: ExportedDocument[];
+  ledger: ExportedDocument[];
+  days: ExportedDocument[];
+  celebrations: ExportedDocument[];
+  sessions: SessionRecord[];
+  deviceLinks: DeviceLinkRecord[];
+  jobRuns: ExportedDocument[];
+}
+
+export interface SetupParentInput {
+  id?: string;
+  name: string;
+  email: string;
+  color: AccentColorId;
+  avatar: string;
+  pinHash: string;
+}
+
+export interface SetupKidInput {
+  id?: string;
+  name: string;
+  age?: number;
+  color: AccentColorId;
+  avatar: string;
+  pinHash: string;
+}
+
+export interface CreateFamilySetupInput {
+  family: {
+    name: string;
+    timezone: string;
+    beltLadder?: BeltStep[];
+    createdAt: string;
+  };
+  parent: SetupParentInput;
+  kids: SetupKidInput[];
+  starterChores?: readonly StarterChorePreset[];
+  starterHabits?: readonly StarterHabitPreset[];
+  parentSessionTokenHash?: string;
+}
+
+export interface CreateFamilySetupResult {
+  family: FamilyRecord;
+  parent: MemberRecord;
+  kids: MemberRecord[];
+  chores: ChoreRecord[];
+  habits: HabitRecord[];
+}
+
+export interface UpdateFamilySettingsPatch {
+  name?: string;
+  timezone?: string;
+  beltLadder?: BeltStep[];
+  lastRolledOverDate?: LocalDay;
+}
+
+export interface CreateMemberInput {
+  id?: string;
+  role: MemberRole;
+  name: string;
+  age?: number;
+  color: AccentColorId;
+  avatar: string;
+  email?: string;
+  pinHash: string;
+  celebrationsOn?: boolean;
+  allowance?: MemberAllowance;
+  vaultPct?: number;
+  minCashoutCents?: number;
+  allowNegative?: boolean;
+  createdAt: string;
+}
+
+export interface UpdateMemberPatch {
+  name?: string;
+  age?: number | null;
+  color?: AccentColorId;
+  avatar?: string;
+  email?: string | null;
+  pinHash?: string;
+  pinFails?: number;
+  pinLockedUntil?: string | null;
+  pinLockedPermanent?: boolean;
+  celebrationsOn?: boolean;
+  archivedAt?: string | null;
+  allowance?: MemberAllowance;
+  vaultPct?: number;
+  minCashoutCents?: number;
+  allowNegative?: boolean;
+  habitIds?: string[];
+}
+
+export interface CreateChoreInput {
+  id?: string;
+  name: string;
+  icon: string;
+  rewardCents: number;
+  enabled: boolean;
+  mode: ChoreMode;
+  kidIds: string[];
+  repeat: ChoreRepeat;
+  days: Weekday[];
+  startsOn?: LocalDay;
+  endsOn?: LocalDay;
+  onceOn?: LocalDay;
+  penaltyCents?: number;
+}
+
+export interface CreateHabitInput {
+  id?: string;
+  name: string;
+  icon: string;
+  starter: boolean;
+}
+
+export type CreateSessionInput = SessionRecord;
+
+export interface UpdateSessionPatch {
+  memberId?: string | null;
+  lockedKidId?: string | null;
+  activeMemberId?: string | null;
+  parentUnlockedAt?: string | null;
+  expiresAt?: string;
+  lastSeenAt?: string;
+  label?: string | null;
+}
+
+export interface CreateDeviceLinkInput {
+  codeHash: string;
+  lockedKidId: string | null;
+  expiresAt: string;
+  createdAt: string;
+  createdBy: string;
+}
+
+export interface RedeemDeviceLinkInput {
+  codeHash: string;
+  nowIso: string;
+  newSession: CreateSessionInput;
+  revokeSessionTokenHash?: string | null;
+}
+
+export interface RedeemDeviceLinkResult {
+  link: DeviceLinkRecord;
+  session: SessionRecord;
+}
+
+export interface GetOrCreateParentInput {
+  email: string;
+  name: string;
+  avatar: string;
+  createdAt: string;
+}
+
+export interface ConsumeRateLimitInput {
+  scope: string;
+  key: string;
+  nowMs: number;
+  maxAttempts: number;
+  windowMs: number;
+}
+
+export interface RateLimitConsumeResult {
+  allowed: boolean;
+  retryAfterMs: number;
+}
+
+export interface CompletePinSwitchInput {
+  memberId: string;
+  expectedPinHash: string;
+  sessionTokenHash: string;
+  sessionPatch: UpdateSessionPatch;
+  nowIso: string;
+}
+
+export type CompletePinSwitchResult =
+  | {
+      ok: true;
+      member: MemberRecord;
+      session: SessionRecord;
+    }
+  | {
+      ok: false;
+      reason: 'locked' | 'pin_changed' | 'archived' | 'session_missing';
+      member: MemberRecord | null;
+    };
+
+export interface FamilyStore {
+  // Family & live-update revision
+  getFamily(): Promise<FamilyRecord | null>;
+  getRevision(): Promise<number | null>;
+  createFamilySetup(input: CreateFamilySetupInput): Promise<CreateFamilySetupResult>;
+  updateFamilySettings(patch: UpdateFamilySettingsPatch): Promise<FamilyRecord>;
+
+  // Members
+  getMember(memberId: string): Promise<MemberRecord | null>;
+  getMemberByEmail(email: string): Promise<MemberRecord | null>;
+  listMembers(options?: { includeArchived?: boolean }): Promise<MemberRecord[]>;
+  createMember(input: CreateMemberInput): Promise<MemberRecord>;
+  getOrCreateParentByEmail(input: GetOrCreateParentInput): Promise<MemberRecord>;
+  updateMember(memberId: string, patch: UpdateMemberPatch): Promise<MemberRecord>;
+  updateMemberPinLockout(memberId: string, lockout: PinLockoutState): Promise<MemberRecord>;
+  recordMemberPinFailure(memberId: string, nowIso: string): Promise<MemberRecord>;
+  completeProfileSwitchWithPin(input: CompletePinSwitchInput): Promise<CompletePinSwitchResult>;
+  archiveKid(kidId: string, archivedAt: string): Promise<MemberRecord>;
+  permanentlyDeleteArchivedKid(kidId: string): Promise<void>;
+
+  // Starter chores & habits
+  listChores(): Promise<ChoreRecord[]>;
+  listHabits(): Promise<HabitRecord[]>;
+  createChore(input: CreateChoreInput): Promise<ChoreRecord>;
+  createHabit(input: CreateHabitInput): Promise<HabitRecord>;
+
+  // Sessions
+  createSession(input: CreateSessionInput): Promise<SessionRecord>;
+  getSession(tokenHash: string): Promise<SessionRecord | null>;
+  getSessionById(sessionId: string): Promise<SessionRecord | null>;
+  listSessions(): Promise<SessionRecord[]>;
+  updateSession(tokenHash: string, patch: UpdateSessionPatch): Promise<SessionRecord | null>;
+  deleteSession(tokenHash: string): Promise<boolean>;
+  deleteSessionById(sessionId: string): Promise<boolean>;
+  replaceSession(oldTokenHash: string, newSession: CreateSessionInput): Promise<SessionRecord>;
+
+  // Device links
+  createDeviceLink(input: CreateDeviceLinkInput): Promise<DeviceLinkRecord>;
+  getDeviceLink(codeHash: string): Promise<DeviceLinkRecord | null>;
+  listDeviceLinks(): Promise<DeviceLinkRecord[]>;
+  redeemDeviceLink(input: RedeemDeviceLinkInput): Promise<RedeemDeviceLinkResult>;
+
+  // Transactional rate limiting
+  consumeRateLimitAttempt(input: ConsumeRateLimitInput): Promise<RateLimitConsumeResult>;
+  resetRateLimit(scope: string, key: string): Promise<void>;
+
+  // JSON export
+  exportAllFamilyData(): Promise<FamilyDataExport>;
+}

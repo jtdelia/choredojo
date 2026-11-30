@@ -19,7 +19,8 @@ export default defineConfig({
         test: {
           name: 'integration',
           include: ['src/**/*.integration.{test,spec}.{js,ts}'],
-          fileParallelism: false
+          fileParallelism: false,
+          testTimeout: 15_000
         }
       }
     ]

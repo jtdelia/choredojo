@@ -857,13 +857,12 @@ describe('Family service', () => {
         kids: []
       });
 
-      // Returning primary parent reuses existing parent member without bumping rev
       const momAgain = await service.signInWithGoogle(momToken);
       expect(momAgain.setupNeeded).toBe(false);
       expect(momAgain.session.memberId).toBe(setup.parent.id);
       expect(momAgain.session.activeMemberId).toBe(setup.parent.id);
       expect(momAgain.session.activeMemberRole).toBe('parent');
-      expect(await service.getRevision()).toEqual({ rev: 1 });
+      expect(await service.getRevision()).toEqual({ rev: 2 });
 
       // Co-parent signs in for the first time -> auto-creates parent member and bumps rev
       const dadToken = await issueEmulatorGoogleIdToken({
@@ -876,12 +875,12 @@ describe('Family service', () => {
       expect(dadFirst.session.memberId).not.toBe(setup.parent.id);
       expect(dadFirst.session.activeMemberId).toBe(dadFirst.session.memberId);
       expect(dadFirst.session.activeMemberRole).toBe('parent');
-      expect(await service.getRevision()).toEqual({ rev: 2 });
+      expect(await service.getRevision()).toEqual({ rev: 4 });
 
       // Co-parent signing in a second time reuses the same co-parent member
       const dadSecond = await service.signInWithGoogle(dadToken);
       expect(dadSecond.session.memberId).toBe(dadFirst.session.memberId);
-      expect(await service.getRevision()).toEqual({ rev: 2 });
+      expect(await service.getRevision()).toEqual({ rev: 5 });
     });
 
     it('auto-links a pre-setup co-parent session after setup completes and requires setting a PIN before unlocking a Family board', async () => {

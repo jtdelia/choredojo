@@ -1,3 +1,4 @@
+import { boardIdleTimeoutMs, BOARD_PARENT_IDLE_TIMEOUT_MS } from './board-idle-timeout';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   BOARD_ACTIVITY_REFRESH_MS,
@@ -39,6 +40,48 @@ describe('board 2-minute idle return timer', () => {
 
   afterEach(() => {
     vi.useRealTimers();
+  });
+
+  it('chooses five minutes for unlocked parents and two minutes for kids', () => {
+    expect(boardIdleTimeoutMs(true)).toBe(5 * 60 * 1000);
+    expect(boardIdleTimeoutMs(false)).toBe(2 * 60 * 1000);
+  });
+
+  it('keeps an active parent unlocked through touch refreshes and cancels after server lock', async () => {
+    const fake = createFakeTarget();
+    const onIdle = vi.fn();
+    let parentUnlocked = true;
+    const onActivity = vi.fn(() => {
+      if (!parentUnlocked) stop();
+    });
+    const stop = startBoardIdleTimer({
+      timeoutMs: boardIdleTimeoutMs(true),
+      onIdle,
+      onActivity,
+      target: fake.target
+    });
+    await vi.advanceTimersByTimeAsync(BOARD_IDLE_RETURN_MS);
+    expect(onIdle).not.toHaveBeenCalled();
+    for (let i = 0; i < 6; i += 1) {
+      fake.emit('pointerdown');
+      await vi.advanceTimersByTimeAsync(BOARD_ACTIVITY_REFRESH_MS);
+    }
+    expect(onActivity).toHaveBeenCalledTimes(6);
+    expect(onIdle).not.toHaveBeenCalled();
+    parentUnlocked = false;
+    fake.emit('keydown');
+    await vi.advanceTimersByTimeAsync(BOARD_PARENT_IDLE_TIMEOUT_MS);
+    expect(onIdle).not.toHaveBeenCalled();
+  });
+
+  it('locks an inactive parent after five minutes', async () => {
+    const onIdle = vi.fn();
+    const stop = startBoardIdleTimer({ onIdle, timeoutMs: boardIdleTimeoutMs(true) });
+    await vi.advanceTimersByTimeAsync(BOARD_PARENT_IDLE_TIMEOUT_MS - 1);
+    expect(onIdle).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(onIdle).toHaveBeenCalledTimes(1);
+    stop();
   });
 
   it('fires onIdle after 2 minutes of inactivity and resets on user interaction', async () => {

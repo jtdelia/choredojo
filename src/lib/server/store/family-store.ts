@@ -5,6 +5,7 @@ import {
   type DocumentData,
   type DocumentReference,
   type Firestore,
+  type Transaction,
   type QuerySnapshot
 } from 'firebase-admin/firestore';
 import {
@@ -614,6 +615,14 @@ export function createFamilyStore(db?: Firestore): FamilyStore {
     return firestore.doc(FAMILY_DOC_PATH);
   }
 
+  async function incrementFamilyRevision(tx: Transaction, firestore: Firestore): Promise<void> {
+    const ref = familyRef(firestore);
+    const snap = await tx.get(ref);
+    if (snap.exists) {
+      tx.update(ref, { rev: FieldValue.increment(1) });
+    }
+  }
+
   function rateLimitRef(firestore: Firestore, scope: string, key: string) {
     const docId = `${scope}_${sha256Hex(key)}`;
     return firestore.collection(COLLECTIONS.rateLimits).doc(docId);
@@ -1098,6 +1107,7 @@ export function createFamilyStore(db?: Firestore): FamilyStore {
 
         const existingSession = parseSessionRecord(input.sessionTokenHash, sessionSnap.data()!);
         if (isSessionExpired(existingSession.expiresAt, now)) {
+          tx.update(famRef, { rev: family.rev + 1 });
           tx.delete(sessionRef);
           return { ok: false, reason: 'session_missing', member: existing };
         }
@@ -1144,9 +1154,9 @@ export function createFamilyStore(db?: Firestore): FamilyStore {
             pinLockedUntil: updatedMember.pinLockedUntil,
             pinLockedPermanent: updatedMember.pinLockedPermanent
           });
-          tx.update(famRef, { rev: family.rev + 1 });
         }
 
+        tx.update(famRef, { rev: family.rev + 1 });
         tx.set(sessionRef, serializeSessionRecord(updatedSession));
         return { ok: true, member: updatedMember, session: updatedSession };
       });
@@ -1439,8 +1449,12 @@ export function createFamilyStore(db?: Firestore): FamilyStore {
     },
 
     async createSession(input: CreateSessionInput): Promise<SessionRecord> {
-      const ref = resolveDb().collection(COLLECTIONS.sessions).doc(input.tokenHash);
-      await ref.set(serializeSessionRecord(input));
+      const firestore = resolveDb();
+      const ref = firestore.collection(COLLECTIONS.sessions).doc(input.tokenHash);
+      await firestore.runTransaction(async (tx) => {
+        await incrementFamilyRevision(tx, firestore);
+        tx.set(ref, serializeSessionRecord(input));
+      });
       return { ...input };
     },
 
@@ -1497,19 +1511,32 @@ export function createFamilyStore(db?: Firestore): FamilyStore {
           updated.label = patch.label;
         }
 
+        if (
+          updated.memberId !== existing.memberId ||
+          updated.lockedKidId !== existing.lockedKidId ||
+          updated.activeMemberId !== existing.activeMemberId ||
+          updated.label !== existing.label ||
+          (updated.parentUnlockedAt === null) !== (existing.parentUnlockedAt === null)
+        ) {
+          await incrementFamilyRevision(tx, firestore);
+        }
         tx.set(ref, serializeSessionRecord(updated));
         return updated;
       });
     },
 
     async deleteSession(tokenHash: string): Promise<boolean> {
-      const ref = resolveDb().collection(COLLECTIONS.sessions).doc(tokenHash);
-      const snap = await ref.get();
-      if (!snap.exists) {
-        return false;
-      }
-      await ref.delete();
-      return true;
+      const firestore = resolveDb();
+      const ref = firestore.collection(COLLECTIONS.sessions).doc(tokenHash);
+      return firestore.runTransaction(async (tx) => {
+        const snap = await tx.get(ref);
+        if (!snap.exists) {
+          return false;
+        }
+        await incrementFamilyRevision(tx, firestore);
+        tx.delete(ref);
+        return true;
+      });
     },
 
     async deleteSessionById(sessionId: string): Promise<boolean> {
@@ -1522,8 +1549,15 @@ export function createFamilyStore(db?: Firestore): FamilyStore {
       if (snap.empty) {
         return false;
       }
-      await snap.docs[0].ref.delete();
-      return true;
+      return firestore.runTransaction(async (tx) => {
+        const ref = snap.docs[0].ref;
+        if (!(await tx.get(ref)).exists) {
+          return false;
+        }
+        await incrementFamilyRevision(tx, firestore);
+        tx.delete(ref);
+        return true;
+      });
     },
 
     async replaceSession(
@@ -1535,6 +1569,7 @@ export function createFamilyStore(db?: Firestore): FamilyStore {
       const newRef = firestore.collection(COLLECTIONS.sessions).doc(newSession.tokenHash);
 
       return firestore.runTransaction(async (tx) => {
+        await incrementFamilyRevision(tx, firestore);
         tx.delete(oldRef);
         tx.set(newRef, serializeSessionRecord(newSession));
         return { ...newSession };
@@ -1551,10 +1586,14 @@ export function createFamilyStore(db?: Firestore): FamilyStore {
         createdBy: input.createdBy
       };
       try {
-        await resolveDb()
-          .collection(COLLECTIONS.deviceLinks)
-          .doc(input.codeHash)
-          .create(serializeDeviceLinkRecord(record));
+        const firestore = resolveDb();
+        await firestore.runTransaction(async (tx) => {
+          await incrementFamilyRevision(tx, firestore);
+          tx.create(
+            firestore.collection(COLLECTIONS.deviceLinks).doc(input.codeHash),
+            serializeDeviceLinkRecord(record)
+          );
+        });
       } catch (error) {
         if (isAlreadyExistsError(error)) {
           throw new StoreError('device_link_already_exists', 'Device link code already exists.');
@@ -1609,6 +1648,7 @@ export function createFamilyStore(db?: Firestore): FamilyStore {
           usedAt: input.nowIso
         };
 
+        await incrementFamilyRevision(tx, firestore);
         tx.update(linkRef, { usedAt: input.nowIso });
         if (revokeSessionRef) {
           tx.delete(revokeSessionRef);

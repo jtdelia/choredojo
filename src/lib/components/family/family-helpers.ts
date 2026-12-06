@@ -15,6 +15,7 @@ export interface FamilyMemberView {
   pinLockedUntil: string | null;
   pinLockedPermanent: boolean;
   pinLockout: ClientPinLockout;
+  celebrationsOn: boolean;
   archivedAt?: string;
 }
 

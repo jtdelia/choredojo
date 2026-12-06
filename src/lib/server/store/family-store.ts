@@ -9,24 +9,40 @@ import {
 } from 'firebase-admin/firestore';
 import {
   ACCENT_COLOR_IDS,
+  assertCents,
   assertValidAccentColor,
   assertValidBeltLadder,
   assertValidTimeZone,
   cloneDefaultBeltLadder,
+  computeKidTotalBalanceCents,
   DEFAULT_ACCENT_COLOR,
   getPinLockoutStatus,
+  isChoreDueOnDay,
   isSessionExpired,
   isValidBeltId,
+  makeCompletionId,
+  makeCompletionLedgerId,
+  makeRequestLedgerId,
   normalizeEmail,
   parseLocalDay,
   recordFailedPinAttempt,
+  REQUEST_AMOUNT_MAX_CENTS,
+  REQUEST_AMOUNT_MIN_CENTS,
   resetPinLockout,
+  resolveChoreAssignmentForDay,
   type AccentColorId,
   type BeltId,
   type BeltStep,
   type ChoreMode,
   type ChoreRepeat,
+  type CompletionStatus,
+  type LedgerEntryKind,
+  type LedgerPlace,
+  type LocalDay,
+  type PendingChoreAssignment,
   type PinLockoutState,
+  type RequestKind,
+  type RequestStatus,
   type SessionKind,
   type Weekday
 } from '$lib/server/domain';
@@ -35,16 +51,28 @@ import {
   COLLECTIONS,
   FAMILY_DOC_PATH,
   StoreError,
+  type ApprovalCelebrationPayload,
+  type ApproveCompletionInput,
+  type ApproveCompletionResult,
+  type ApproveDidRequestInput,
+  type ApproveDidRequestResult,
+  type CancelRequestInput,
+  type CelebrationKind,
+  type CelebrationRecord,
   type ChoreRecord,
   type CompletePinSwitchInput,
   type CompletePinSwitchResult,
+  type CompletionRecord,
   type ConsumeRateLimitInput,
+  type ConvertWantRequestToChoreInput,
+  type ConvertWantRequestToChoreResult,
   type CreateChoreInput,
   type CreateDeviceLinkInput,
   type CreateFamilySetupInput,
   type CreateFamilySetupResult,
   type CreateHabitInput,
   type CreateMemberInput,
+  type CreateRequestInput,
   type CreateSessionInput,
   type DeviceLinkRecord,
   type ExportedDocument,
@@ -52,13 +80,23 @@ import {
   type FamilyRecord,
   type FamilyStore,
   type GetOrCreateParentInput,
+  type GoalRecord,
   type HabitRecord,
+  type LedgerEntryRecord,
+  type ListGoalsOptions,
+  type ListLedgerEntriesOptions,
   type MemberAllowance,
   type MemberRecord,
   type RateLimitConsumeResult,
   type RedeemDeviceLinkInput,
   type RedeemDeviceLinkResult,
+  type RejectRequestInput,
+  type RequestRecord,
+  type SendBackCompletionInput,
   type SessionRecord,
+  type SubmitCompletionInput,
+  type UndoCompletionInput,
+  type UpdateChorePatch,
   type UpdateFamilySettingsPatch,
   type UpdateMemberPatch,
   type UpdateSessionPatch
@@ -66,16 +104,28 @@ import {
 
 export { COLLECTIONS, FAMILY_DOC_PATH, StoreError } from './types';
 export type {
+  ApprovalCelebrationPayload,
+  ApproveCompletionInput,
+  ApproveCompletionResult,
+  ApproveDidRequestInput,
+  ApproveDidRequestResult,
+  CancelRequestInput,
+  CelebrationKind,
+  CelebrationRecord,
   ChoreRecord,
   CompletePinSwitchInput,
   CompletePinSwitchResult,
+  CompletionRecord,
   ConsumeRateLimitInput,
+  ConvertWantRequestToChoreInput,
+  ConvertWantRequestToChoreResult,
   CreateChoreInput,
   CreateDeviceLinkInput,
   CreateFamilySetupInput,
   CreateFamilySetupResult,
   CreateHabitInput,
   CreateMemberInput,
+  CreateRequestInput,
   CreateSessionInput,
   DeviceLinkRecord,
   ExportedDocument,
@@ -83,17 +133,27 @@ export type {
   FamilyRecord,
   FamilyStore,
   GetOrCreateParentInput,
+  GoalRecord,
   HabitRecord,
+  LedgerEntryRecord,
+  ListGoalsOptions,
+  ListLedgerEntriesOptions,
   MemberAllowance,
   MemberRecord,
   MemberStreak,
   RateLimitConsumeResult,
   RedeemDeviceLinkInput,
   RedeemDeviceLinkResult,
+  RejectRequestInput,
+  RequestRecord,
+  SendBackCompletionInput,
   SessionRecord,
   SetupKidInput,
   SetupParentInput,
   StoreErrorCode,
+  SubmitCompletionInput,
+  UndoCompletionInput,
+  UpdateChorePatch,
   UpdateFamilySettingsPatch,
   UpdateMemberPatch,
   UpdateSessionPatch
@@ -447,6 +507,24 @@ function parseChoreRecord(id: string, data: Record<string, unknown>): ChoreRecor
   if (typeof data.penaltyCents === 'number' && Number.isSafeInteger(data.penaltyCents)) {
     record.penaltyCents = data.penaltyCents;
   }
+  if (
+    data.pendingAssignment &&
+    typeof data.pendingAssignment === 'object' &&
+    !Array.isArray(data.pendingAssignment)
+  ) {
+    const rawPending = data.pendingAssignment as Record<string, unknown>;
+    if (typeof rawPending.effectiveFrom === 'string' && rawPending.effectiveFrom !== '') {
+      const pendingMode: ChoreMode = rawPending.mode === 'race' ? 'race' : 'each';
+      const pendingKidIds = Array.isArray(rawPending.kidIds)
+        ? rawPending.kidIds.filter((item): item is string => typeof item === 'string')
+        : [];
+      record.pendingAssignment = {
+        effectiveFrom: parseLocalDay(rawPending.effectiveFrom),
+        mode: pendingMode,
+        kidIds: pendingKidIds
+      };
+    }
+  }
   if (typeof data.archivedAt === 'string' && data.archivedAt !== '') {
     record.archivedAt = data.archivedAt;
   }
@@ -477,10 +555,397 @@ function serializeChoreRecord(record: ChoreRecord): Record<string, unknown> {
   if (record.penaltyCents !== undefined) {
     doc.penaltyCents = record.penaltyCents;
   }
+  if (record.pendingAssignment !== undefined) {
+    doc.pendingAssignment = {
+      effectiveFrom: record.pendingAssignment.effectiveFrom,
+      mode: record.pendingAssignment.mode,
+      kidIds: [...record.pendingAssignment.kidIds]
+    };
+  }
   if (record.archivedAt !== undefined) {
     doc.archivedAt = record.archivedAt;
   }
   return doc;
+}
+
+function parseCompletionRecord(id: string, data: Record<string, unknown>): CompletionRecord {
+  if (typeof data.choreId !== 'string' || data.choreId.trim() === '') {
+    throw new StoreError('invalid_document', `Invalid completions/${id}: "choreId" is required.`);
+  }
+  if (typeof data.kidId !== 'string' || data.kidId.trim() === '') {
+    throw new StoreError('invalid_document', `Invalid completions/${id}: "kidId" is required.`);
+  }
+  if (typeof data.date !== 'string' || data.date.trim() === '') {
+    throw new StoreError('invalid_document', `Invalid completions/${id}: "date" is required.`);
+  }
+  const mode: ChoreMode = data.mode === 'race' ? 'race' : 'each';
+  const rawStatus = data.status;
+  if (rawStatus !== 'pending' && rawStatus !== 'approved' && rawStatus !== 'sent_back') {
+    throw new StoreError(
+      'invalid_document',
+      `Invalid completions/${id}: "status" must be pending, approved, or sent_back.`
+    );
+  }
+  const rewardCents =
+    typeof data.rewardCents === 'number' && Number.isSafeInteger(data.rewardCents)
+      ? data.rewardCents
+      : 0;
+
+  const record: CompletionRecord = {
+    id,
+    choreId: data.choreId,
+    kidId: data.kidId,
+    date: parseLocalDay(data.date),
+    mode,
+    status: rawStatus as CompletionStatus,
+    rewardCents,
+    submittedAt: typeof data.submittedAt === 'string' ? data.submittedAt : ''
+  };
+  if (typeof data.decidedAt === 'string' && data.decidedAt !== '') {
+    record.decidedAt = data.decidedAt;
+  }
+  if (typeof data.decidedBy === 'string' && data.decidedBy !== '') {
+    record.decidedBy = data.decidedBy;
+  }
+  if (typeof data.reason === 'string' && data.reason !== '') {
+    record.reason = data.reason;
+  }
+  return record;
+}
+
+function serializeCompletionRecord(record: CompletionRecord): Record<string, unknown> {
+  const doc: Record<string, unknown> = {
+    choreId: record.choreId,
+    kidId: record.kidId,
+    date: record.date,
+    mode: record.mode,
+    status: record.status,
+    rewardCents: record.rewardCents,
+    submittedAt: record.submittedAt
+  };
+  if (record.decidedAt !== undefined) {
+    doc.decidedAt = record.decidedAt;
+  }
+  if (record.decidedBy !== undefined) {
+    doc.decidedBy = record.decidedBy;
+  }
+  if (record.reason !== undefined) {
+    doc.reason = record.reason;
+  }
+  return doc;
+}
+
+function parseRequestRecord(id: string, data: Record<string, unknown>): RequestRecord {
+  if (typeof data.kidId !== 'string' || data.kidId.trim() === '') {
+    throw new StoreError('invalid_document', `Invalid requests/${id}: "kidId" is required.`);
+  }
+  const rawKind = data.kind;
+  if (rawKind !== 'want' && rawKind !== 'did') {
+    throw new StoreError('invalid_document', `Invalid requests/${id}: "kind" must be want or did.`);
+  }
+  const rawStatus = data.status;
+  if (
+    rawStatus !== 'pending' &&
+    rawStatus !== 'approved' &&
+    rawStatus !== 'rejected' &&
+    rawStatus !== 'cancelled'
+  ) {
+    throw new StoreError('invalid_document', `Invalid requests/${id}: invalid "status".`);
+  }
+
+  const record: RequestRecord = {
+    id,
+    kidId: data.kidId,
+    kind: rawKind as RequestKind,
+    name: typeof data.name === 'string' ? data.name : '',
+    icon: typeof data.icon === 'string' ? data.icon : '',
+    amountCents:
+      typeof data.amountCents === 'number' && Number.isSafeInteger(data.amountCents)
+        ? data.amountCents
+        : 0,
+    status: rawStatus as RequestStatus,
+    createdAt: typeof data.createdAt === 'string' ? data.createdAt : ''
+  };
+  if (typeof data.decidedAt === 'string' && data.decidedAt !== '') {
+    record.decidedAt = data.decidedAt;
+  }
+  if (typeof data.decidedBy === 'string' && data.decidedBy !== '') {
+    record.decidedBy = data.decidedBy;
+  }
+  if (
+    typeof data.approvedAmountCents === 'number' &&
+    Number.isSafeInteger(data.approvedAmountCents)
+  ) {
+    record.approvedAmountCents = data.approvedAmountCents;
+  }
+  if (typeof data.createdChoreId === 'string' && data.createdChoreId !== '') {
+    record.createdChoreId = data.createdChoreId;
+  }
+  return record;
+}
+
+function serializeRequestRecord(record: RequestRecord): Record<string, unknown> {
+  const doc: Record<string, unknown> = {
+    kidId: record.kidId,
+    kind: record.kind,
+    name: record.name,
+    icon: record.icon,
+    amountCents: record.amountCents,
+    status: record.status,
+    createdAt: record.createdAt
+  };
+  if (record.decidedAt !== undefined) {
+    doc.decidedAt = record.decidedAt;
+  }
+  if (record.decidedBy !== undefined) {
+    doc.decidedBy = record.decidedBy;
+  }
+  if (record.approvedAmountCents !== undefined) {
+    doc.approvedAmountCents = record.approvedAmountCents;
+  }
+  if (record.createdChoreId !== undefined) {
+    doc.createdChoreId = record.createdChoreId;
+  }
+  return doc;
+}
+
+const VALID_LEDGER_KINDS = new Set<LedgerEntryKind>([
+  'chore_reward',
+  'request_reward',
+  'allowance',
+  'cashout',
+  'vault_deposit',
+  'vault_release',
+  'vault_payout',
+  'goal_deposit',
+  'goal_transfer_in',
+  'goal_transfer_out',
+  'goal_payout',
+  'penalty',
+  'parent_adjustment'
+]);
+
+function parseLedgerEntryRecord(id: string, data: Record<string, unknown>): LedgerEntryRecord {
+  if (typeof data.kidId !== 'string' || data.kidId.trim() === '') {
+    throw new StoreError('invalid_document', `Invalid ledger/${id}: "kidId" is required.`);
+  }
+  const rawPlace = data.place;
+  if (rawPlace !== 'spendable' && rawPlace !== 'vault' && rawPlace !== 'goal') {
+    throw new StoreError(
+      'invalid_document',
+      `Invalid ledger/${id}: "place" must be spendable, vault, or goal.`
+    );
+  }
+  if (typeof data.amountCents !== 'number' || !Number.isSafeInteger(data.amountCents)) {
+    throw new StoreError(
+      'invalid_document',
+      `Invalid ledger/${id}: "amountCents" must be a safe integer.`
+    );
+  }
+  const rawKind = data.kind;
+  if (typeof rawKind !== 'string' || !VALID_LEDGER_KINDS.has(rawKind as LedgerEntryKind)) {
+    throw new StoreError('invalid_document', `Invalid ledger/${id}: invalid "kind".`);
+  }
+
+  const record: LedgerEntryRecord = {
+    id,
+    kidId: data.kidId,
+    place: rawPlace as LedgerPlace,
+    amountCents: data.amountCents,
+    kind: rawKind as LedgerEntryKind,
+    at: typeof data.at === 'string' ? data.at : ''
+  };
+  if (typeof data.goalId === 'string' && data.goalId !== '') {
+    record.goalId = data.goalId;
+  }
+  if (typeof data.refId === 'string' && data.refId !== '') {
+    record.refId = data.refId;
+  }
+  if (typeof data.note === 'string' && data.note !== '') {
+    record.note = data.note;
+  }
+  if (typeof data.by === 'string' && data.by !== '') {
+    record.by = data.by;
+  }
+  return record;
+}
+
+function serializeLedgerEntryRecord(record: LedgerEntryRecord): Record<string, unknown> {
+  const doc: Record<string, unknown> = {
+    kidId: record.kidId,
+    place: record.place,
+    amountCents: record.amountCents,
+    kind: record.kind,
+    at: record.at
+  };
+  if (record.goalId !== undefined) {
+    doc.goalId = record.goalId;
+  }
+  if (record.refId !== undefined) {
+    doc.refId = record.refId;
+  }
+  if (record.note !== undefined) {
+    doc.note = record.note;
+  }
+  if (record.by !== undefined) {
+    doc.by = record.by;
+  }
+  return doc;
+}
+
+function parseGoalRecord(id: string, data: Record<string, unknown>): GoalRecord {
+  if (typeof data.kidId !== 'string' || data.kidId.trim() === '') {
+    throw new StoreError('invalid_document', `Invalid goals/${id}: "kidId" is required.`);
+  }
+  const record: GoalRecord = {
+    id,
+    kidId: data.kidId,
+    name: typeof data.name === 'string' ? data.name : '',
+    targetCents:
+      typeof data.targetCents === 'number' && Number.isSafeInteger(data.targetCents)
+        ? data.targetCents
+        : 0,
+    balanceCents:
+      typeof data.balanceCents === 'number' && Number.isSafeInteger(data.balanceCents)
+        ? data.balanceCents
+        : 0
+  };
+  if (typeof data.archivedAt === 'string' && data.archivedAt !== '') {
+    record.archivedAt = data.archivedAt;
+  }
+  return record;
+}
+
+function parseCelebrationRecord(id: string, data: Record<string, unknown>): CelebrationRecord {
+  if (typeof data.kidId !== 'string' || data.kidId.trim() === '') {
+    throw new StoreError('invalid_document', `Invalid celebrations/${id}: "kidId" is required.`);
+  }
+  const rawKind = data.kind;
+  if (rawKind !== 'approval' && rawKind !== 'badge' && rawKind !== 'belt') {
+    throw new StoreError(
+      'invalid_document',
+      `Invalid celebrations/${id}: "kind" must be approval, badge, or belt.`
+    );
+  }
+  const createdAt = typeof data.createdAt === 'string' ? data.createdAt : '';
+  const seenAt = typeof data.seenAt === 'string' && data.seenAt !== '' ? data.seenAt : undefined;
+  const rawPayload =
+    data.payload && typeof data.payload === 'object' && !Array.isArray(data.payload)
+      ? (data.payload as Record<string, unknown>)
+      : {};
+
+  const kind = rawKind as CelebrationKind;
+  switch (kind) {
+    case 'approval': {
+      const source = rawPayload.source === 'request' ? 'request' : 'completion';
+      const payload: ApprovalCelebrationPayload = {
+        source,
+        refId: typeof rawPayload.refId === 'string' ? rawPayload.refId : '',
+        title: typeof rawPayload.title === 'string' ? rawPayload.title : '',
+        amountCents:
+          typeof rawPayload.amountCents === 'number' && Number.isSafeInteger(rawPayload.amountCents)
+            ? rawPayload.amountCents
+            : 0,
+        oldBalanceCents:
+          typeof rawPayload.oldBalanceCents === 'number' &&
+          Number.isSafeInteger(rawPayload.oldBalanceCents)
+            ? rawPayload.oldBalanceCents
+            : 0,
+        newBalanceCents:
+          typeof rawPayload.newBalanceCents === 'number' &&
+          Number.isSafeInteger(rawPayload.newBalanceCents)
+            ? rawPayload.newBalanceCents
+            : 0
+      };
+      const record: CelebrationRecord = {
+        id,
+        kidId: data.kidId,
+        kind: 'approval',
+        payload,
+        createdAt
+      };
+      if (seenAt !== undefined) {
+        record.seenAt = seenAt;
+      }
+      return record;
+    }
+    case 'badge': {
+      const record: CelebrationRecord = {
+        id,
+        kidId: data.kidId,
+        kind: 'badge',
+        payload: { ...rawPayload },
+        createdAt
+      };
+      if (seenAt !== undefined) {
+        record.seenAt = seenAt;
+      }
+      return record;
+    }
+    case 'belt': {
+      const record: CelebrationRecord = {
+        id,
+        kidId: data.kidId,
+        kind: 'belt',
+        payload: { ...rawPayload },
+        createdAt
+      };
+      if (seenAt !== undefined) {
+        record.seenAt = seenAt;
+      }
+      return record;
+    }
+    default:
+      return assertNever(kind);
+  }
+}
+
+function serializeCelebrationRecord(record: CelebrationRecord): Record<string, unknown> {
+  const doc: Record<string, unknown> = {
+    kidId: record.kidId,
+    kind: record.kind,
+    payload: { ...record.payload },
+    createdAt: record.createdAt
+  };
+  if (record.seenAt !== undefined) {
+    doc.seenAt = record.seenAt;
+  }
+  return doc;
+}
+
+function celebrationKindRank(kind: CelebrationRecord['kind']): number {
+  switch (kind) {
+    case 'approval':
+      return 0;
+    case 'badge':
+      return 1;
+    case 'belt':
+      return 2;
+    default:
+      return assertNever(kind);
+  }
+}
+
+function compareCelebrations(a: CelebrationRecord, b: CelebrationRecord): number {
+  const timeCmp = a.createdAt.localeCompare(b.createdAt);
+  if (timeCmp !== 0) {
+    return timeCmp;
+  }
+  const kindCmp = celebrationKindRank(a.kind) - celebrationKindRank(b.kind);
+  if (kindCmp !== 0) {
+    return kindCmp;
+  }
+  if (a.kind === 'approval' && b.kind === 'approval') {
+    const oldCmp = a.payload.oldBalanceCents - b.payload.oldBalanceCents;
+    if (oldCmp !== 0) {
+      return oldCmp;
+    }
+    const newCmp = a.payload.newBalanceCents - b.payload.newBalanceCents;
+    if (newCmp !== 0) {
+      return newCmp;
+    }
+  }
+  return a.id.localeCompare(b.id);
 }
 
 function parseHabitRecord(id: string, data: Record<string, unknown>): HabitRecord {
@@ -1236,6 +1701,7 @@ export function createFamilyStore(db?: Firestore): FamilyStore {
 
       const [
         choresSnap,
+        pendingChoresSnap,
         completionsSnap,
         requestsSnap,
         cashoutsSnap,
@@ -1251,6 +1717,10 @@ export function createFamilyStore(db?: Firestore): FamilyStore {
         deviceLinksSnap
       ] = await Promise.all([
         firestore.collection(COLLECTIONS.chores).where('kidIds', 'array-contains', kidId).get(),
+        firestore
+          .collection(COLLECTIONS.chores)
+          .where('pendingAssignment.kidIds', 'array-contains', kidId)
+          .get(),
         firestore.collection(COLLECTIONS.completions).where('kidId', '==', kidId).get(),
         firestore.collection(COLLECTIONS.requests).where('kidId', '==', kidId).get(),
         firestore.collection(COLLECTIONS.cashouts).where('kidId', '==', kidId).get(),
@@ -1286,18 +1756,62 @@ export function createFamilyStore(db?: Firestore): FamilyStore {
         mutationsByPath.set(ref.path, { kind: 'update', ref, data });
       };
 
-      for (const doc of choresSnap.docs) {
-        const chore = parseChoreRecord(doc.id, doc.data());
+      const affectedChoresById = new Map<string, { ref: DocumentReference; chore: ChoreRecord }>();
+      for (const doc of [...choresSnap.docs, ...pendingChoresSnap.docs]) {
+        if (!affectedChoresById.has(doc.id)) {
+          affectedChoresById.set(doc.id, {
+            ref: doc.ref,
+            chore: parseChoreRecord(doc.id, doc.data())
+          });
+        }
+      }
+
+      for (const { ref, chore } of affectedChoresById.values()) {
         const remainingKidIds = chore.kidIds.filter((id) => id !== kidId);
-        if (remainingKidIds.length === 0) {
-          queueDelete(doc.ref);
+        let nextPending: PendingChoreAssignment | undefined;
+        if (chore.pendingAssignment !== undefined) {
+          const remainingPendingKidIds = chore.pendingAssignment.kidIds.filter(
+            (id) => id !== kidId
+          );
+          if (remainingPendingKidIds.length > 0) {
+            const nextPendingMode: ChoreMode =
+              remainingPendingKidIds.length <= 1 && chore.pendingAssignment.mode === 'race'
+                ? 'each'
+                : chore.pendingAssignment.mode;
+            nextPending = {
+              effectiveFrom: chore.pendingAssignment.effectiveFrom,
+              mode: nextPendingMode,
+              kidIds: remainingPendingKidIds
+            };
+          }
+        }
+
+        if (remainingKidIds.length === 0 && nextPending === undefined) {
+          queueDelete(ref);
+        } else if (remainingKidIds.length === 0 && nextPending !== undefined) {
+          queueUpdate(ref, {
+            kidIds: nextPending.kidIds,
+            mode: nextPending.mode,
+            pendingAssignment: FieldValue.delete()
+          });
         } else {
           const nextMode: ChoreMode =
             remainingKidIds.length <= 1 && chore.mode === 'race' ? 'each' : chore.mode;
-          queueUpdate(doc.ref, {
+          const updateData: Record<string, unknown> = {
             kidIds: remainingKidIds,
             mode: nextMode
-          });
+          };
+          if (chore.pendingAssignment !== undefined) {
+            updateData.pendingAssignment =
+              nextPending !== undefined
+                ? {
+                    effectiveFrom: nextPending.effectiveFrom,
+                    mode: nextPending.mode,
+                    kidIds: nextPending.kidIds
+                  }
+                : FieldValue.delete();
+          }
+          queueUpdate(ref, updateData);
         }
       }
 
@@ -1367,9 +1881,19 @@ export function createFamilyStore(db?: Firestore): FamilyStore {
       }
     },
 
-    async listChores(): Promise<ChoreRecord[]> {
+    async getChore(choreId: string): Promise<ChoreRecord | null> {
+      const snap = await resolveDb().collection(COLLECTIONS.chores).doc(choreId).get();
+      if (!snap.exists || !snap.data()) {
+        return null;
+      }
+      return parseChoreRecord(snap.id, snap.data()!);
+    },
+
+    async listChores(options: { includeArchived?: boolean } = {}): Promise<ChoreRecord[]> {
+      const includeArchived = options.includeArchived ?? true;
       const snap = await resolveDb().collection(COLLECTIONS.chores).get();
-      return snap.docs.map((doc) => parseChoreRecord(doc.id, doc.data()));
+      const chores = snap.docs.map((doc) => parseChoreRecord(doc.id, doc.data()));
+      return includeArchived ? chores : chores.filter((chore) => chore.archivedAt === undefined);
     },
 
     async listHabits(): Promise<HabitRecord[]> {
@@ -1405,10 +1929,133 @@ export function createFamilyStore(db?: Firestore): FamilyStore {
         if (input.endsOn !== undefined) chore.endsOn = input.endsOn;
         if (input.onceOn !== undefined) chore.onceOn = input.onceOn;
         if (input.penaltyCents !== undefined) chore.penaltyCents = input.penaltyCents;
+        if (input.pendingAssignment !== undefined) {
+          chore.pendingAssignment = {
+            effectiveFrom: input.pendingAssignment.effectiveFrom,
+            mode: input.pendingAssignment.mode,
+            kidIds: [...input.pendingAssignment.kidIds]
+          };
+        }
 
         tx.set(choreRef, serializeChoreRecord(chore));
         tx.update(famRef, { rev: family.rev + 1 });
         return chore;
+      });
+    },
+
+    async updateChore(choreId: string, patch: UpdateChorePatch): Promise<ChoreRecord> {
+      const firestore = resolveDb();
+      const famRef = familyRef(firestore);
+      const choreRef = firestore.collection(COLLECTIONS.chores).doc(choreId);
+
+      return firestore.runTransaction(async (tx) => {
+        const [famSnap, choreSnap] = await Promise.all([tx.get(famRef), tx.get(choreRef)]);
+        if (!famSnap.exists || !famSnap.data()) {
+          throw new StoreError('family_not_found', 'Family has not been set up.');
+        }
+        if (!choreSnap.exists || !choreSnap.data()) {
+          throw new StoreError('chore_not_found', `Chore "${choreId}" does not exist.`);
+        }
+
+        const family = parseFamilyRecord(famSnap.data()!);
+        const existing = parseChoreRecord(choreSnap.id, choreSnap.data()!);
+        const updated: ChoreRecord = { ...existing };
+
+        if (patch.name !== undefined) updated.name = patch.name;
+        if (patch.icon !== undefined) updated.icon = patch.icon;
+        if (patch.rewardCents !== undefined) updated.rewardCents = patch.rewardCents;
+        if (patch.enabled !== undefined) updated.enabled = patch.enabled;
+        if (patch.mode !== undefined) updated.mode = patch.mode;
+        if (patch.kidIds !== undefined) updated.kidIds = [...patch.kidIds];
+        if (patch.repeat !== undefined) updated.repeat = patch.repeat;
+        if (patch.days !== undefined) updated.days = [...patch.days];
+
+        if (patch.startsOn === null) {
+          delete updated.startsOn;
+        } else if (patch.startsOn !== undefined) {
+          updated.startsOn = patch.startsOn;
+        }
+        if (patch.endsOn === null) {
+          delete updated.endsOn;
+        } else if (patch.endsOn !== undefined) {
+          updated.endsOn = patch.endsOn;
+        }
+        if (patch.onceOn === null) {
+          delete updated.onceOn;
+        } else if (patch.onceOn !== undefined) {
+          updated.onceOn = patch.onceOn;
+        }
+        if (patch.penaltyCents === null) {
+          delete updated.penaltyCents;
+        } else if (patch.penaltyCents !== undefined) {
+          updated.penaltyCents = patch.penaltyCents;
+        }
+        if (patch.pendingAssignment === null) {
+          delete updated.pendingAssignment;
+        } else if (patch.pendingAssignment !== undefined) {
+          updated.pendingAssignment = {
+            effectiveFrom: patch.pendingAssignment.effectiveFrom,
+            mode: patch.pendingAssignment.mode,
+            kidIds: [...patch.pendingAssignment.kidIds]
+          };
+        }
+        if (patch.archivedAt === null) {
+          delete updated.archivedAt;
+        } else if (patch.archivedAt !== undefined) {
+          updated.archivedAt = patch.archivedAt;
+        }
+
+        tx.set(choreRef, serializeChoreRecord(updated));
+        tx.update(famRef, { rev: family.rev + 1 });
+        return updated;
+      });
+    },
+
+    async setChoreEnabled(choreId: string, enabled: boolean): Promise<ChoreRecord> {
+      const firestore = resolveDb();
+      const famRef = familyRef(firestore);
+      const choreRef = firestore.collection(COLLECTIONS.chores).doc(choreId);
+
+      return firestore.runTransaction(async (tx) => {
+        const [famSnap, choreSnap] = await Promise.all([tx.get(famRef), tx.get(choreRef)]);
+        if (!famSnap.exists || !famSnap.data()) {
+          throw new StoreError('family_not_found', 'Family has not been set up.');
+        }
+        if (!choreSnap.exists || !choreSnap.data()) {
+          throw new StoreError('chore_not_found', `Chore "${choreId}" does not exist.`);
+        }
+
+        const family = parseFamilyRecord(famSnap.data()!);
+        const existing = parseChoreRecord(choreSnap.id, choreSnap.data()!);
+        const updated: ChoreRecord = { ...existing, enabled };
+
+        tx.update(choreRef, { enabled });
+        tx.update(famRef, { rev: family.rev + 1 });
+        return updated;
+      });
+    },
+
+    async archiveChore(choreId: string, archivedAt: string): Promise<ChoreRecord> {
+      const firestore = resolveDb();
+      const famRef = familyRef(firestore);
+      const choreRef = firestore.collection(COLLECTIONS.chores).doc(choreId);
+
+      return firestore.runTransaction(async (tx) => {
+        const [famSnap, choreSnap] = await Promise.all([tx.get(famRef), tx.get(choreRef)]);
+        if (!famSnap.exists || !famSnap.data()) {
+          throw new StoreError('family_not_found', 'Family has not been set up.');
+        }
+        if (!choreSnap.exists || !choreSnap.data()) {
+          throw new StoreError('chore_not_found', `Chore "${choreId}" does not exist.`);
+        }
+
+        const family = parseFamilyRecord(famSnap.data()!);
+        const existing = parseChoreRecord(choreSnap.id, choreSnap.data()!);
+        const updated: ChoreRecord = { ...existing, archivedAt };
+
+        tx.update(choreRef, { archivedAt });
+        tx.update(famRef, { rev: family.rev + 1 });
+        return updated;
       });
     },
 
@@ -1436,6 +2083,844 @@ export function createFamilyStore(db?: Firestore): FamilyStore {
         tx.update(famRef, { rev: family.rev + 1 });
         return habit;
       });
+    },
+
+    async getCompletion(completionId: string): Promise<CompletionRecord | null> {
+      const snap = await resolveDb().collection(COLLECTIONS.completions).doc(completionId).get();
+      if (!snap.exists || !snap.data()) {
+        return null;
+      }
+      return parseCompletionRecord(snap.id, snap.data()!);
+    },
+
+    async listCompletionsForDate(date: LocalDay): Promise<CompletionRecord[]> {
+      const validDate = parseLocalDay(date);
+      const snap = await resolveDb()
+        .collection(COLLECTIONS.completions)
+        .where('date', '==', validDate)
+        .get();
+      return snap.docs
+        .map((doc) => parseCompletionRecord(doc.id, doc.data()))
+        .sort((a, b) => a.submittedAt.localeCompare(b.submittedAt) || a.id.localeCompare(b.id));
+    },
+
+    async listPendingCompletions(options: { kidId?: string } = {}): Promise<CompletionRecord[]> {
+      const snap = await resolveDb()
+        .collection(COLLECTIONS.completions)
+        .where('status', '==', 'pending')
+        .get();
+      let items = snap.docs.map((doc) => parseCompletionRecord(doc.id, doc.data()));
+      if (options.kidId !== undefined) {
+        items = items.filter((item) => item.kidId === options.kidId);
+      }
+      return items.sort(
+        (a, b) => a.submittedAt.localeCompare(b.submittedAt) || a.id.localeCompare(b.id)
+      );
+    },
+
+    async listCompletionsForKidOnDate(kidId: string, date: LocalDay): Promise<CompletionRecord[]> {
+      const allOnDate = await this.listCompletionsForDate(date);
+      return allOnDate.filter((item) => item.kidId === kidId);
+    },
+
+    async submitCompletion(input: SubmitCompletionInput): Promise<CompletionRecord> {
+      const firestore = resolveDb();
+      const famRef = familyRef(firestore);
+      const choreRef = firestore.collection(COLLECTIONS.chores).doc(input.choreId);
+      const kidRef = firestore.collection(COLLECTIONS.members).doc(input.kidId);
+      const validDate = parseLocalDay(input.date);
+
+      return firestore.runTransaction(async (tx) => {
+        const [famSnap, choreSnap, kidSnap] = await Promise.all([
+          tx.get(famRef),
+          tx.get(choreRef),
+          tx.get(kidRef)
+        ]);
+        if (!famSnap.exists || !famSnap.data()) {
+          throw new StoreError('family_not_found', 'Family has not been set up.');
+        }
+        if (!choreSnap.exists || !choreSnap.data()) {
+          throw new StoreError('chore_not_found', `Chore "${input.choreId}" does not exist.`);
+        }
+        if (!kidSnap.exists || !kidSnap.data()) {
+          throw new StoreError('member_not_found', `Member "${input.kidId}" does not exist.`);
+        }
+
+        const family = parseFamilyRecord(famSnap.data()!);
+        const chore = parseChoreRecord(choreSnap.id, choreSnap.data()!);
+        const kid = parseMemberRecord(kidSnap.id, kidSnap.data()!);
+
+        if (kid.role !== 'kid') {
+          throw new StoreError('member_not_kid', `Member "${input.kidId}" is not a Kid.`);
+        }
+        if (kid.archivedAt !== undefined) {
+          throw new StoreError('member_archived', `Kid "${input.kidId}" is archived.`);
+        }
+        if (!isChoreDueOnDay(chore, validDate)) {
+          throw new StoreError('chore_not_due', 'This chore is not due on the selected day.');
+        }
+
+        const effective = resolveChoreAssignmentForDay(chore, validDate);
+        if (!effective.kidIds.includes(kid.id)) {
+          throw new StoreError('chore_not_assigned', 'This chore is not assigned to this kid.');
+        }
+
+        const completionId = makeCompletionId({
+          choreId: chore.id,
+          mode: effective.mode,
+          kidId: kid.id,
+          date: validDate
+        });
+        const completionRef = firestore.collection(COLLECTIONS.completions).doc(completionId);
+        const existingSnap = await tx.get(completionRef);
+
+        if (existingSnap.exists && existingSnap.data()) {
+          const existing = parseCompletionRecord(existingSnap.id, existingSnap.data()!);
+          switch (existing.status) {
+            case 'pending':
+            case 'approved':
+              if (effective.mode === 'race' && existing.kidId !== kid.id) {
+                throw new StoreError(
+                  'completion_already_claimed',
+                  'Another kid has already claimed this chore.'
+                );
+              }
+              throw new StoreError(
+                'completion_already_exists',
+                'Completion has already been submitted.'
+              );
+            case 'sent_back':
+              break;
+            default:
+              assertNever(existing.status);
+          }
+        }
+
+        const completion: CompletionRecord = {
+          id: completionId,
+          choreId: chore.id,
+          kidId: kid.id,
+          date: validDate,
+          mode: effective.mode,
+          status: 'pending',
+          rewardCents: chore.rewardCents,
+          submittedAt: input.submittedAt
+        };
+
+        tx.set(completionRef, serializeCompletionRecord(completion));
+        tx.update(famRef, { rev: family.rev + 1 });
+        return completion;
+      });
+    },
+
+    async undoPendingCompletion(input: UndoCompletionInput): Promise<CompletionRecord> {
+      const firestore = resolveDb();
+      const famRef = familyRef(firestore);
+      const completionRef = firestore.collection(COLLECTIONS.completions).doc(input.completionId);
+
+      return firestore.runTransaction(async (tx) => {
+        const [famSnap, completionSnap] = await Promise.all([
+          tx.get(famRef),
+          tx.get(completionRef)
+        ]);
+        if (!famSnap.exists || !famSnap.data()) {
+          throw new StoreError('family_not_found', 'Family has not been set up.');
+        }
+        if (!completionSnap.exists || !completionSnap.data()) {
+          throw new StoreError(
+            'completion_not_found',
+            `Completion "${input.completionId}" does not exist.`
+          );
+        }
+
+        const family = parseFamilyRecord(famSnap.data()!);
+        const existing = parseCompletionRecord(completionSnap.id, completionSnap.data()!);
+
+        if (existing.kidId !== input.kidId) {
+          throw new StoreError(
+            'completion_not_owner',
+            'Only the kid who submitted this completion can undo it.'
+          );
+        }
+        if (existing.status !== 'pending') {
+          throw new StoreError('completion_not_pending', 'Only pending completions can be undone.');
+        }
+
+        tx.delete(completionRef);
+        tx.update(famRef, { rev: family.rev + 1 });
+        return existing;
+      });
+    },
+
+    async sendBackCompletion(input: SendBackCompletionInput): Promise<CompletionRecord> {
+      const firestore = resolveDb();
+      const famRef = familyRef(firestore);
+      const completionRef = firestore.collection(COLLECTIONS.completions).doc(input.completionId);
+
+      return firestore.runTransaction(async (tx) => {
+        const [famSnap, completionSnap] = await Promise.all([
+          tx.get(famRef),
+          tx.get(completionRef)
+        ]);
+        if (!famSnap.exists || !famSnap.data()) {
+          throw new StoreError('family_not_found', 'Family has not been set up.');
+        }
+        if (!completionSnap.exists || !completionSnap.data()) {
+          throw new StoreError(
+            'completion_not_found',
+            `Completion "${input.completionId}" does not exist.`
+          );
+        }
+
+        const family = parseFamilyRecord(famSnap.data()!);
+        const existing = parseCompletionRecord(completionSnap.id, completionSnap.data()!);
+
+        if (existing.status !== 'pending') {
+          throw new StoreError(
+            'completion_not_pending',
+            'Only pending completions can be sent back.'
+          );
+        }
+        if (
+          (input.expectedSubmittedAt !== undefined &&
+            existing.submittedAt !== input.expectedSubmittedAt) ||
+          (input.expectedKidId !== undefined && existing.kidId !== input.expectedKidId)
+        ) {
+          throw new StoreError(
+            'completion_stale',
+            'This completion changed since you loaded the approvals queue.'
+          );
+        }
+
+        const updated: CompletionRecord = {
+          id: existing.id,
+          choreId: existing.choreId,
+          kidId: existing.kidId,
+          date: existing.date,
+          mode: existing.mode,
+          status: 'sent_back',
+          rewardCents: existing.rewardCents,
+          submittedAt: existing.submittedAt,
+          decidedAt: input.decidedAt,
+          decidedBy: input.decidedBy
+        };
+        const trimmedReason = input.reason?.trim();
+        if (trimmedReason && trimmedReason.length > 0) {
+          updated.reason = trimmedReason;
+        }
+
+        tx.set(completionRef, serializeCompletionRecord(updated));
+        tx.update(famRef, { rev: family.rev + 1 });
+        return updated;
+      });
+    },
+
+    async approveCompletion(input: ApproveCompletionInput): Promise<ApproveCompletionResult> {
+      const firestore = resolveDb();
+      const famRef = familyRef(firestore);
+      const completionRef = firestore.collection(COLLECTIONS.completions).doc(input.completionId);
+
+      try {
+        return await firestore.runTransaction(async (tx) => {
+          const [famSnap, completionSnap] = await Promise.all([
+            tx.get(famRef),
+            tx.get(completionRef)
+          ]);
+          if (!famSnap.exists || !famSnap.data()) {
+            throw new StoreError('family_not_found', 'Family has not been set up.');
+          }
+          if (!completionSnap.exists || !completionSnap.data()) {
+            throw new StoreError(
+              'completion_not_found',
+              `Completion "${input.completionId}" does not exist.`
+            );
+          }
+
+          const family = parseFamilyRecord(famSnap.data()!);
+          const existing = parseCompletionRecord(completionSnap.id, completionSnap.data()!);
+          if (existing.status !== 'pending') {
+            throw new StoreError(
+              'completion_not_pending',
+              'Only pending completions can be approved.'
+            );
+          }
+          if (
+            (input.expectedSubmittedAt !== undefined &&
+              existing.submittedAt !== input.expectedSubmittedAt) ||
+            (input.expectedKidId !== undefined && existing.kidId !== input.expectedKidId)
+          ) {
+            throw new StoreError(
+              'completion_stale',
+              'This completion changed since you loaded the approvals queue.'
+            );
+          }
+
+          const memberRef = firestore.collection(COLLECTIONS.members).doc(existing.kidId);
+          const choreRef = firestore.collection(COLLECTIONS.chores).doc(existing.choreId);
+          const goalsQuery = firestore
+            .collection(COLLECTIONS.goals)
+            .where('kidId', '==', existing.kidId);
+
+          const [memberSnap, choreSnap, goalsSnap] = await Promise.all([
+            tx.get(memberRef),
+            tx.get(choreRef),
+            tx.get(goalsQuery)
+          ]);
+          if (!memberSnap.exists || !memberSnap.data()) {
+            throw new StoreError('member_not_found', `Member "${existing.kidId}" does not exist.`);
+          }
+
+          const member = parseMemberRecord(memberSnap.id, memberSnap.data()!);
+          if (member.role !== 'kid') {
+            throw new StoreError('member_not_kid', `Member "${existing.kidId}" is not a Kid.`);
+          }
+
+          assertCents(existing.rewardCents);
+          const goalBalances = goalsSnap.docs.map(
+            (doc) => parseGoalRecord(doc.id, doc.data()).balanceCents
+          );
+          const oldBalanceCents = computeKidTotalBalanceCents(
+            member.spendableCents,
+            member.vaultCents,
+            goalBalances
+          );
+          const newBalanceCents = oldBalanceCents + existing.rewardCents;
+          const choreTitle =
+            choreSnap.exists && choreSnap.data()
+              ? parseChoreRecord(choreSnap.id, choreSnap.data()!).name
+              : 'Chore';
+
+          const updatedCompletion: CompletionRecord = {
+            id: existing.id,
+            choreId: existing.choreId,
+            kidId: existing.kidId,
+            date: existing.date,
+            mode: existing.mode,
+            status: 'approved',
+            rewardCents: existing.rewardCents,
+            submittedAt: existing.submittedAt,
+            decidedAt: input.decidedAt,
+            decidedBy: input.decidedBy
+          };
+
+          const ledgerId = makeCompletionLedgerId(existing.id);
+          const ledgerRef = firestore.collection(COLLECTIONS.ledger).doc(ledgerId);
+          const ledgerEntry: LedgerEntryRecord = {
+            id: ledgerId,
+            kidId: existing.kidId,
+            place: 'spendable',
+            amountCents: existing.rewardCents,
+            kind: 'chore_reward',
+            refId: existing.id,
+            note: choreTitle,
+            by: input.decidedBy,
+            at: input.decidedAt
+          };
+
+          const updatedMember: MemberRecord = {
+            ...member,
+            spendableCents: member.spendableCents + existing.rewardCents
+          };
+
+          const celebrationRef = input.celebrationId
+            ? firestore.collection(COLLECTIONS.celebrations).doc(input.celebrationId)
+            : firestore.collection(COLLECTIONS.celebrations).doc();
+          const celebration: CelebrationRecord = {
+            id: celebrationRef.id,
+            kidId: existing.kidId,
+            kind: 'approval',
+            payload: {
+              source: 'completion',
+              refId: existing.id,
+              title: choreTitle,
+              amountCents: existing.rewardCents,
+              oldBalanceCents,
+              newBalanceCents
+            },
+            createdAt: input.decidedAt
+          };
+
+          // Strict tx.create() on deterministic ledger key enforces idempotency against double payment.
+          tx.create(ledgerRef, serializeLedgerEntryRecord(ledgerEntry));
+          tx.set(completionRef, serializeCompletionRecord(updatedCompletion));
+          tx.update(memberRef, { spendableCents: updatedMember.spendableCents });
+          tx.set(celebrationRef, serializeCelebrationRecord(celebration));
+          tx.update(famRef, { rev: family.rev + 1 });
+
+          return {
+            completion: updatedCompletion,
+            ledgerEntry,
+            celebration,
+            member: updatedMember
+          };
+        });
+      } catch (error) {
+        if (isAlreadyExistsError(error)) {
+          throw new StoreError(
+            'ledger_entry_already_exists',
+            'A ledger entry already exists for this completion.'
+          );
+        }
+        throw error;
+      }
+    },
+
+    async createRequest(input: CreateRequestInput): Promise<RequestRecord> {
+      const firestore = resolveDb();
+      const famRef = familyRef(firestore);
+      const kidRef = firestore.collection(COLLECTIONS.members).doc(input.kidId);
+      const requestRef = input.id
+        ? firestore.collection(COLLECTIONS.requests).doc(input.id)
+        : firestore.collection(COLLECTIONS.requests).doc();
+
+      return firestore.runTransaction(async (tx) => {
+        const [famSnap, kidSnap] = await Promise.all([tx.get(famRef), tx.get(kidRef)]);
+        if (!famSnap.exists || !famSnap.data()) {
+          throw new StoreError('family_not_found', 'Family has not been set up.');
+        }
+        if (!kidSnap.exists || !kidSnap.data()) {
+          throw new StoreError('member_not_found', `Member "${input.kidId}" does not exist.`);
+        }
+
+        const family = parseFamilyRecord(famSnap.data()!);
+        const kid = parseMemberRecord(kidSnap.id, kidSnap.data()!);
+        if (kid.role !== 'kid') {
+          throw new StoreError('member_not_kid', `Member "${input.kidId}" is not a Kid.`);
+        }
+        if (kid.archivedAt !== undefined) {
+          throw new StoreError('member_archived', `Kid "${input.kidId}" is archived.`);
+        }
+
+        const record: RequestRecord = {
+          id: requestRef.id,
+          kidId: kid.id,
+          kind: input.kind,
+          name: input.name,
+          icon: input.icon,
+          amountCents: input.amountCents,
+          status: 'pending',
+          createdAt: input.createdAt
+        };
+
+        tx.set(requestRef, serializeRequestRecord(record));
+        tx.update(famRef, { rev: family.rev + 1 });
+        return record;
+      });
+    },
+
+    async getRequest(requestId: string): Promise<RequestRecord | null> {
+      const snap = await resolveDb().collection(COLLECTIONS.requests).doc(requestId).get();
+      if (!snap.exists || !snap.data()) {
+        return null;
+      }
+      return parseRequestRecord(snap.id, snap.data()!);
+    },
+
+    async listPendingRequests(options: { kidId?: string } = {}): Promise<RequestRecord[]> {
+      const snap = await resolveDb()
+        .collection(COLLECTIONS.requests)
+        .where('status', '==', 'pending')
+        .get();
+      let items = snap.docs.map((doc) => parseRequestRecord(doc.id, doc.data()));
+      if (options.kidId !== undefined) {
+        items = items.filter((item) => item.kidId === options.kidId);
+      }
+      return items.sort(
+        (a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id)
+      );
+    },
+
+    async listRequestsForKid(
+      kidId: string,
+      options: { status?: RequestStatus } = {}
+    ): Promise<RequestRecord[]> {
+      const snap = await resolveDb()
+        .collection(COLLECTIONS.requests)
+        .where('kidId', '==', kidId)
+        .get();
+      let items = snap.docs.map((doc) => parseRequestRecord(doc.id, doc.data()));
+      if (options.status !== undefined) {
+        items = items.filter((item) => item.status === options.status);
+      }
+      return items.sort(
+        (a, b) => b.createdAt.localeCompare(a.createdAt) || a.id.localeCompare(b.id)
+      );
+    },
+
+    async cancelRequest(input: CancelRequestInput): Promise<RequestRecord> {
+      const firestore = resolveDb();
+      const famRef = familyRef(firestore);
+      const requestRef = firestore.collection(COLLECTIONS.requests).doc(input.requestId);
+
+      return firestore.runTransaction(async (tx) => {
+        const [famSnap, reqSnap] = await Promise.all([tx.get(famRef), tx.get(requestRef)]);
+        if (!famSnap.exists || !famSnap.data()) {
+          throw new StoreError('family_not_found', 'Family has not been set up.');
+        }
+        if (!reqSnap.exists || !reqSnap.data()) {
+          throw new StoreError('request_not_found', `Request "${input.requestId}" does not exist.`);
+        }
+
+        const family = parseFamilyRecord(famSnap.data()!);
+        const existing = parseRequestRecord(reqSnap.id, reqSnap.data()!);
+        if (existing.kidId !== input.kidId) {
+          throw new StoreError(
+            'request_not_owner',
+            'Only the kid who created this request can cancel it.'
+          );
+        }
+        if (existing.status !== 'pending') {
+          throw new StoreError('request_not_pending', 'Only pending requests can be cancelled.');
+        }
+
+        const updated: RequestRecord = {
+          ...existing,
+          status: 'cancelled',
+          decidedAt: input.decidedAt,
+          decidedBy: input.kidId
+        };
+
+        tx.set(requestRef, serializeRequestRecord(updated));
+        tx.update(famRef, { rev: family.rev + 1 });
+        return updated;
+      });
+    },
+
+    async rejectRequest(input: RejectRequestInput): Promise<RequestRecord> {
+      const firestore = resolveDb();
+      const famRef = familyRef(firestore);
+      const requestRef = firestore.collection(COLLECTIONS.requests).doc(input.requestId);
+
+      return firestore.runTransaction(async (tx) => {
+        const [famSnap, reqSnap] = await Promise.all([tx.get(famRef), tx.get(requestRef)]);
+        if (!famSnap.exists || !famSnap.data()) {
+          throw new StoreError('family_not_found', 'Family has not been set up.');
+        }
+        if (!reqSnap.exists || !reqSnap.data()) {
+          throw new StoreError('request_not_found', `Request "${input.requestId}" does not exist.`);
+        }
+
+        const family = parseFamilyRecord(famSnap.data()!);
+        const existing = parseRequestRecord(reqSnap.id, reqSnap.data()!);
+        if (existing.status !== 'pending') {
+          throw new StoreError('request_not_pending', 'Only pending requests can be rejected.');
+        }
+
+        const updated: RequestRecord = {
+          ...existing,
+          status: 'rejected',
+          decidedAt: input.decidedAt,
+          decidedBy: input.decidedBy
+        };
+
+        tx.set(requestRef, serializeRequestRecord(updated));
+        tx.update(famRef, { rev: family.rev + 1 });
+        return updated;
+      });
+    },
+
+    async approveDidRequest(input: ApproveDidRequestInput): Promise<ApproveDidRequestResult> {
+      const firestore = resolveDb();
+      const famRef = familyRef(firestore);
+      const requestRef = firestore.collection(COLLECTIONS.requests).doc(input.requestId);
+
+      try {
+        return await firestore.runTransaction(async (tx) => {
+          const [famSnap, reqSnap] = await Promise.all([tx.get(famRef), tx.get(requestRef)]);
+          if (!famSnap.exists || !famSnap.data()) {
+            throw new StoreError('family_not_found', 'Family has not been set up.');
+          }
+          if (!reqSnap.exists || !reqSnap.data()) {
+            throw new StoreError(
+              'request_not_found',
+              `Request "${input.requestId}" does not exist.`
+            );
+          }
+
+          const family = parseFamilyRecord(famSnap.data()!);
+          const existing = parseRequestRecord(reqSnap.id, reqSnap.data()!);
+          if (existing.kind !== 'did') {
+            throw new StoreError(
+              'request_wrong_kind',
+              'Only "Already did it" requests can be approved and paid directly.'
+            );
+          }
+          if (existing.status !== 'pending') {
+            throw new StoreError('request_not_pending', 'Only pending requests can be approved.');
+          }
+
+          const finalAmountCents = input.approvedAmountCents ?? existing.amountCents;
+          assertCents(finalAmountCents);
+          if (
+            finalAmountCents < REQUEST_AMOUNT_MIN_CENTS ||
+            finalAmountCents > REQUEST_AMOUNT_MAX_CENTS
+          ) {
+            throw new RangeError(
+              `Approved amount must be between ${REQUEST_AMOUNT_MIN_CENTS} and ${REQUEST_AMOUNT_MAX_CENTS} cents.`
+            );
+          }
+
+          const memberRef = firestore.collection(COLLECTIONS.members).doc(existing.kidId);
+          const goalsQuery = firestore
+            .collection(COLLECTIONS.goals)
+            .where('kidId', '==', existing.kidId);
+
+          const [memberSnap, goalsSnap] = await Promise.all([
+            tx.get(memberRef),
+            tx.get(goalsQuery)
+          ]);
+          if (!memberSnap.exists || !memberSnap.data()) {
+            throw new StoreError('member_not_found', `Member "${existing.kidId}" does not exist.`);
+          }
+
+          const member = parseMemberRecord(memberSnap.id, memberSnap.data()!);
+          if (member.role !== 'kid') {
+            throw new StoreError('member_not_kid', `Member "${existing.kidId}" is not a Kid.`);
+          }
+
+          const goalBalances = goalsSnap.docs.map(
+            (doc) => parseGoalRecord(doc.id, doc.data()).balanceCents
+          );
+          const oldBalanceCents = computeKidTotalBalanceCents(
+            member.spendableCents,
+            member.vaultCents,
+            goalBalances
+          );
+          const newBalanceCents = oldBalanceCents + finalAmountCents;
+
+          const updatedRequest: RequestRecord = {
+            ...existing,
+            status: 'approved',
+            decidedAt: input.decidedAt,
+            decidedBy: input.decidedBy,
+            approvedAmountCents: finalAmountCents
+          };
+
+          const ledgerId = makeRequestLedgerId(existing.id);
+          const ledgerRef = firestore.collection(COLLECTIONS.ledger).doc(ledgerId);
+          const ledgerEntry: LedgerEntryRecord = {
+            id: ledgerId,
+            kidId: existing.kidId,
+            place: 'spendable',
+            amountCents: finalAmountCents,
+            kind: 'request_reward',
+            refId: existing.id,
+            note: existing.name,
+            by: input.decidedBy,
+            at: input.decidedAt
+          };
+
+          const updatedMember: MemberRecord = {
+            ...member,
+            spendableCents: member.spendableCents + finalAmountCents
+          };
+
+          const celebrationRef = input.celebrationId
+            ? firestore.collection(COLLECTIONS.celebrations).doc(input.celebrationId)
+            : firestore.collection(COLLECTIONS.celebrations).doc();
+          const celebration: CelebrationRecord = {
+            id: celebrationRef.id,
+            kidId: existing.kidId,
+            kind: 'approval',
+            payload: {
+              source: 'request',
+              refId: existing.id,
+              title: existing.name,
+              amountCents: finalAmountCents,
+              oldBalanceCents,
+              newBalanceCents
+            },
+            createdAt: input.decidedAt
+          };
+
+          // Strict tx.create() on deterministic ledger key enforces idempotency against double payment.
+          tx.create(ledgerRef, serializeLedgerEntryRecord(ledgerEntry));
+          tx.set(requestRef, serializeRequestRecord(updatedRequest));
+          tx.update(memberRef, { spendableCents: updatedMember.spendableCents });
+          tx.set(celebrationRef, serializeCelebrationRecord(celebration));
+          tx.update(famRef, { rev: family.rev + 1 });
+
+          return {
+            request: updatedRequest,
+            ledgerEntry,
+            celebration,
+            member: updatedMember
+          };
+        });
+      } catch (error) {
+        if (isAlreadyExistsError(error)) {
+          throw new StoreError(
+            'ledger_entry_already_exists',
+            'A ledger entry already exists for this request.'
+          );
+        }
+        throw error;
+      }
+    },
+
+    async convertWantRequestToChore(
+      input: ConvertWantRequestToChoreInput
+    ): Promise<ConvertWantRequestToChoreResult> {
+      const firestore = resolveDb();
+      const famRef = familyRef(firestore);
+      const requestRef = firestore.collection(COLLECTIONS.requests).doc(input.requestId);
+      const choreRef = input.chore.id
+        ? firestore.collection(COLLECTIONS.chores).doc(input.chore.id)
+        : firestore.collection(COLLECTIONS.chores).doc();
+
+      return firestore.runTransaction(async (tx) => {
+        const [famSnap, reqSnap] = await Promise.all([tx.get(famRef), tx.get(requestRef)]);
+        if (!famSnap.exists || !famSnap.data()) {
+          throw new StoreError('family_not_found', 'Family has not been set up.');
+        }
+        if (!reqSnap.exists || !reqSnap.data()) {
+          throw new StoreError('request_not_found', `Request "${input.requestId}" does not exist.`);
+        }
+
+        const family = parseFamilyRecord(famSnap.data()!);
+        const existing = parseRequestRecord(reqSnap.id, reqSnap.data()!);
+        if (existing.kind !== 'want') {
+          throw new StoreError(
+            'request_wrong_kind',
+            'Only "Want to do it" requests can be converted into a chore.'
+          );
+        }
+        if (existing.status !== 'pending') {
+          throw new StoreError('request_not_pending', 'Only pending requests can be converted.');
+        }
+
+        const chore: ChoreRecord = {
+          id: choreRef.id,
+          name: input.chore.name,
+          icon: input.chore.icon,
+          rewardCents: input.chore.rewardCents,
+          enabled: input.chore.enabled,
+          mode: input.chore.mode,
+          kidIds: [...input.chore.kidIds],
+          repeat: input.chore.repeat,
+          days: [...input.chore.days]
+        };
+        if (input.chore.startsOn !== undefined) chore.startsOn = input.chore.startsOn;
+        if (input.chore.endsOn !== undefined) chore.endsOn = input.chore.endsOn;
+        if (input.chore.onceOn !== undefined) chore.onceOn = input.chore.onceOn;
+        if (input.chore.penaltyCents !== undefined) chore.penaltyCents = input.chore.penaltyCents;
+        if (input.chore.pendingAssignment !== undefined) {
+          chore.pendingAssignment = {
+            effectiveFrom: input.chore.pendingAssignment.effectiveFrom,
+            mode: input.chore.pendingAssignment.mode,
+            kidIds: [...input.chore.pendingAssignment.kidIds]
+          };
+        }
+
+        const updatedRequest: RequestRecord = {
+          ...existing,
+          status: 'approved',
+          decidedAt: input.decidedAt,
+          decidedBy: input.decidedBy,
+          createdChoreId: chore.id
+        };
+
+        tx.set(choreRef, serializeChoreRecord(chore));
+        tx.set(requestRef, serializeRequestRecord(updatedRequest));
+        tx.update(famRef, { rev: family.rev + 1 });
+
+        return {
+          request: updatedRequest,
+          chore
+        };
+      });
+    },
+
+    async listUnseenCelebrationsForKid(kidId: string): Promise<CelebrationRecord[]> {
+      const snap = await resolveDb()
+        .collection(COLLECTIONS.celebrations)
+        .where('kidId', '==', kidId)
+        .get();
+      return snap.docs
+        .map((doc) => parseCelebrationRecord(doc.id, doc.data()))
+        .filter((item) => item.seenAt === undefined)
+        .sort(compareCelebrations);
+    },
+
+    async markCelebrationsSeen(
+      kidId: string,
+      celebrationIds: readonly string[],
+      seenAt: string
+    ): Promise<number> {
+      const uniqueIds = Array.from(
+        new Set(celebrationIds.map((id) => id.trim()).filter((id) => id.length > 0))
+      );
+      if (uniqueIds.length === 0) {
+        return 0;
+      }
+
+      const firestore = resolveDb();
+      const famRef = familyRef(firestore);
+      const refs = uniqueIds.map((id) => firestore.collection(COLLECTIONS.celebrations).doc(id));
+
+      return firestore.runTransaction(async (tx) => {
+        const [famSnap, ...snaps] = await Promise.all([
+          tx.get(famRef),
+          ...refs.map((ref) => tx.get(ref))
+        ]);
+        if (!famSnap.exists || !famSnap.data()) {
+          throw new StoreError('family_not_found', 'Family has not been set up.');
+        }
+
+        const family = parseFamilyRecord(famSnap.data()!);
+        let updatedCount = 0;
+
+        for (let i = 0; i < snaps.length; i++) {
+          const snap = snaps[i];
+          if (!snap.exists || !snap.data()) {
+            continue;
+          }
+          const record = parseCelebrationRecord(snap.id, snap.data()!);
+          if (record.kidId !== kidId || record.seenAt !== undefined) {
+            continue;
+          }
+          tx.update(refs[i], { seenAt });
+          updatedCount += 1;
+        }
+
+        if (updatedCount > 0) {
+          tx.update(famRef, { rev: family.rev + 1 });
+        }
+        return updatedCount;
+      });
+    },
+
+    async listLedgerEntries(options: ListLedgerEntriesOptions = {}): Promise<LedgerEntryRecord[]> {
+      const collection = resolveDb().collection(COLLECTIONS.ledger);
+      const snap =
+        options.kidId !== undefined
+          ? await collection.where('kidId', '==', options.kidId).get()
+          : await collection.get();
+
+      let entries = snap.docs.map((doc) => parseLedgerEntryRecord(doc.id, doc.data()));
+      if (options.place !== undefined) {
+        entries = entries.filter((entry) => entry.place === options.place);
+      }
+      if (options.goalId !== undefined) {
+        entries = entries.filter((entry) => entry.goalId === options.goalId);
+      }
+      entries.sort((a, b) => b.at.localeCompare(a.at) || a.id.localeCompare(b.id));
+      if (options.limit !== undefined && options.limit >= 0) {
+        return entries.slice(0, options.limit);
+      }
+      return entries;
+    },
+
+    async listGoals(options: ListGoalsOptions = {}): Promise<GoalRecord[]> {
+      const includeArchived = options.includeArchived ?? true;
+      const collection = resolveDb().collection(COLLECTIONS.goals);
+      const snap =
+        options.kidId !== undefined
+          ? await collection.where('kidId', '==', options.kidId).get()
+          : await collection.get();
+
+      const goals = snap.docs.map((doc) => parseGoalRecord(doc.id, doc.data()));
+      return includeArchived ? goals : goals.filter((goal) => goal.archivedAt === undefined);
     },
 
     async createSession(input: CreateSessionInput): Promise<SessionRecord> {

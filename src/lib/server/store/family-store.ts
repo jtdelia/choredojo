@@ -32,6 +32,8 @@ export type {
   ApproveCompletionResult,
   ApproveDidRequestInput,
   ApproveDidRequestResult,
+  AwardKidBadgesInput,
+  AwardKidBadgesResult,
   BadgeCelebrationInput,
   BeltCelebrationInput,
   CancelRequestInput,

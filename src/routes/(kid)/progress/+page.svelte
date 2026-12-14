@@ -57,7 +57,7 @@
       beltLadder={progress.beltLadder}
     />
 
-    <BadgesSection badges={progress.badges} />
+    <BadgesSection badges={progress.badges} timezone={progress.timezone} />
   </div>
 {:else}
   <section class="rounded-2xl border border-border bg-surface p-6 text-center shadow-sm">

@@ -15,6 +15,8 @@ export {
   type ApproveCompletionResult,
   type ApproveDidRequestInput,
   type ApproveDidRequestResult,
+  type AwardKidBadgesInput,
+  type AwardKidBadgesResult,
   type BadgeCelebrationInput,
   type BeltCelebrationInput,
   type CancelRequestInput,

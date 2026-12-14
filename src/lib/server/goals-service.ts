@@ -124,6 +124,11 @@ export interface GoalsRuntimeContext {
     now: Date
   ) => Promise<ActiveKidAccessContext>;
   toMemberView: (record: MemberRecord, now: Date) => MemberView;
+  onKidGoalBalanceChanged?: (event: {
+    kid?: MemberRecord;
+    kidId: string;
+    now: Date;
+  }) => Promise<void>;
 }
 
 export interface GoalsServiceMethods {
@@ -373,8 +378,9 @@ export function createGoalsMethods(ctx: GoalsRuntimeContext): GoalsServiceMethod
       }
 
       const depositToGoal = ctx.requireStoreMethod('depositToGoal');
+      let result;
       try {
-        const result = await depositToGoal({
+        result = await depositToGoal({
           goalId,
           kidId: kid.id,
           amountCents: input.amountCents,
@@ -382,20 +388,24 @@ export function createGoalsMethods(ctx: GoalsRuntimeContext): GoalsServiceMethod
           by: kid.id,
           depositId: normalizedDepositId
         });
-
-        return {
-          goal: result.goal,
-          depositedCents: result.depositedCents,
-          spendableCents: result.member.spendableCents,
-          availableBeforeCents: result.availableBeforeCents,
-          availableAfterCents: result.availableBeforeCents - result.depositedCents,
-          remainingBeforeCents: result.remainingBeforeCents,
-          spendableLedgerEntry: result.spendableLedgerEntry,
-          goalLedgerEntry: result.goalLedgerEntry
-        };
       } catch (error) {
         throw mapStoreError(error, ctx.createError);
       }
+
+      if (ctx.onKidGoalBalanceChanged) {
+        await ctx.onKidGoalBalanceChanged({ kid: result.member, kidId: kid.id, now });
+      }
+
+      return {
+        goal: result.goal,
+        depositedCents: result.depositedCents,
+        spendableCents: result.member.spendableCents,
+        availableBeforeCents: result.availableBeforeCents,
+        availableAfterCents: result.availableBeforeCents - result.depositedCents,
+        remainingBeforeCents: result.remainingBeforeCents,
+        spendableLedgerEntry: result.spendableLedgerEntry,
+        goalLedgerEntry: result.goalLedgerEntry
+      };
     },
 
     async rejectKidParentOnlyGoalAction(
@@ -498,8 +508,9 @@ export function createGoalsMethods(ctx: GoalsRuntimeContext): GoalsServiceMethod
       );
 
       const moveGoalMoneyToGoal = ctx.requireStoreMethod('moveGoalMoneyToGoal');
+      let result: MoveGoalMoneyToGoalResult;
       try {
-        return await moveGoalMoneyToGoal({
+        result = await moveGoalMoneyToGoal({
           sourceGoalId,
           targetGoalId,
           amountCents,
@@ -511,6 +522,12 @@ export function createGoalsMethods(ctx: GoalsRuntimeContext): GoalsServiceMethod
       } catch (error) {
         throw mapParentGoalStoreError(error, ctx.createError);
       }
+
+      if (ctx.onKidGoalBalanceChanged) {
+        await ctx.onKidGoalBalanceChanged({ kidId: result.targetGoal.kidId, now });
+      }
+
+      return result;
     },
 
     async moveGoalMoneyToVault(

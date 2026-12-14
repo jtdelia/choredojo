@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { parseLocalDay } from '$lib/server/domain';
 import {
   computeBarHeightPct,
+  formatBadgeEarnedDate,
   formatDayCountLabel,
   formatShortDateRange,
   formatWeeklyChartSummary
@@ -57,6 +58,17 @@ describe('kid progress helpers', () => {
       expect(summary).toContain('Mon $6.00');
       expect(summary).toContain('Tue $1.75');
       expect(summary).toContain('Wed $3.50');
+    });
+  });
+
+  describe('formatBadgeEarnedDate', () => {
+    it('formats ISO timestamps in the family timezone and handles invalid dates gracefully', () => {
+      // 2026-06-16T03:30:00.000Z is Jun 15 in America/Los_Angeles (PDT = UTC-7), Jun 16 in UTC
+      expect(formatBadgeEarnedDate('2026-06-16T03:30:00.000Z', 'America/Los_Angeles')).toBe(
+        'Jun 15, 2026'
+      );
+      expect(formatBadgeEarnedDate('2026-06-16T03:30:00.000Z', 'UTC')).toBe('Jun 16, 2026');
+      expect(formatBadgeEarnedDate('not-a-date', 'UTC')).toBe('');
     });
   });
 });

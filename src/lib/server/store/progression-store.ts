@@ -12,12 +12,32 @@ import {
   StoreError,
   type ApplyKidProgressionInput,
   type ApplyKidProgressionResult,
+  type AwardKidBadgesInput,
+  type AwardKidBadgesResult,
+  type BadgeCelebrationInput,
   type CelebrationRecord,
   type FamilyStore,
   type MemberRecord
 } from './types';
 
-export type ProgressionStoreMethods = Pick<FamilyStore, 'applyKidProgressionUpdate'>;
+export type ProgressionStoreMethods = Pick<
+  FamilyStore,
+  'applyKidProgressionUpdate' | 'awardKidBadges'
+>;
+
+function deduplicateBadgeCelebrations(
+  items: readonly BadgeCelebrationInput[]
+): BadgeCelebrationInput[] {
+  const seen = new Set<string>();
+  const unique: BadgeCelebrationInput[] = [];
+  for (const item of items) {
+    if (!seen.has(item.id)) {
+      seen.add(item.id);
+      unique.push(item);
+    }
+  }
+  return unique;
+}
 
 function assertNonNegativeSafeInteger(value: number, label: string): number {
   if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) {
@@ -46,7 +66,7 @@ export function createProgressionStore(ctx: StoreContext): ProgressionStoreMetho
         const beltCelRef =
           beltCelId !== null ? firestore.collection(COLLECTIONS.celebrations).doc(beltCelId) : null;
 
-        const badgeCelInputs = input.badgeCelebrations ?? [];
+        const badgeCelInputs = deduplicateBadgeCelebrations(input.badgeCelebrations ?? []);
         const badgeCelRefs = badgeCelInputs.map((item) =>
           firestore.collection(COLLECTIONS.celebrations).doc(item.id)
         );
@@ -184,6 +204,84 @@ export function createProgressionStore(ctx: StoreContext): ProgressionStoreMetho
           beltCelebrationCreated,
           beltCelebration,
           badgeCelebrationsCreated
+        };
+      });
+    },
+
+    async awardKidBadges(input: AwardKidBadgesInput): Promise<AwardKidBadgesResult> {
+      const badgeCelInputs = deduplicateBadgeCelebrations(input.badgeCelebrations);
+
+      return runFamilyTransaction(ctx, async ({ firestore, tx, famRef }) => {
+        const memberRef = firestore.collection(COLLECTIONS.members).doc(input.kidId);
+        const badgeCelRefs = badgeCelInputs.map((item) =>
+          firestore.collection(COLLECTIONS.celebrations).doc(item.id)
+        );
+
+        const [famSnap, memberSnap, ...badgeCelSnaps] = await Promise.all([
+          tx.get(famRef),
+          tx.get(memberRef),
+          ...badgeCelRefs.map((ref) => tx.get(ref))
+        ]);
+
+        const family = requireFamilyFromSnapshot(famSnap);
+        const member = requireDocFromSnapshot(
+          memberSnap,
+          parseMemberRecord,
+          'member_not_found',
+          `Member "${input.kidId}" does not exist.`
+        );
+
+        if (member.role !== 'kid') {
+          throw new StoreError('member_not_kid', `Member "${input.kidId}" is not a Kid.`);
+        }
+        if (member.archivedAt !== undefined) {
+          throw new StoreError('member_archived', `Kid "${input.kidId}" is archived.`);
+        }
+
+        const mergedBadges: Record<string, string> = { ...member.badges };
+        const awardedKeys: string[] = [];
+        for (const [key, earnedAt] of Object.entries(input.newBadges)) {
+          if (mergedBadges[key] === undefined) {
+            mergedBadges[key] = earnedAt;
+            awardedKeys.push(key);
+          }
+        }
+
+        const badgeCelebrationsCreated: CelebrationRecord[] = [];
+        for (let i = 0; i < badgeCelInputs.length; i++) {
+          const snap = badgeCelSnaps[i];
+          if (snap && snap.exists) {
+            continue;
+          }
+          const badgeInput = badgeCelInputs[i];
+          const celRecord: CelebrationRecord = {
+            id: badgeInput.id,
+            kidId: member.id,
+            kind: 'badge',
+            payload: { ...badgeInput.payload },
+            createdAt: badgeInput.createdAt
+          };
+          tx.create(badgeCelRefs[i], serializeCelebrationRecord(celRecord));
+          badgeCelebrationsCreated.push(celRecord);
+        }
+
+        const updatedMember: MemberRecord =
+          awardedKeys.length > 0 ? { ...member, badges: mergedBadges } : member;
+
+        if (awardedKeys.length > 0) {
+          tx.update(memberRef, { badges: mergedBadges });
+        }
+
+        const changed = awardedKeys.length > 0 || badgeCelebrationsCreated.length > 0;
+        if (changed) {
+          bumpFamilyRevision(tx, famRef, family);
+        }
+
+        return {
+          member: updatedMember,
+          awardedKeys,
+          badgeCelebrationsCreated,
+          changed
         };
       });
     }

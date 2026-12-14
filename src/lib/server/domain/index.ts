@@ -42,10 +42,12 @@ export {
   type ResolvedIcon
 } from '../../icons';
 export {
+  computeKidAvailableCents,
   computeKidTotalBalanceCents,
   makeCompletionLedgerId,
   makeRequestLedgerId,
   reconcileFamilyLedgers,
+  type CashoutStatus,
   type GoalBalanceLike,
   type LedgerDiscrepancy,
   type LedgerEntryKind,

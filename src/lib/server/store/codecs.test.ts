@@ -3,6 +3,7 @@ import { DEFAULT_BELT_LADDER, parseLocalDay } from '$lib/server/domain';
 import {
   buildNewMemberRecord,
   compareCelebrations,
+  parseCashoutRecord,
   parseCelebrationRecord,
   parseChoreRecord,
   parseCompletionRecord,
@@ -15,6 +16,7 @@ import {
   parseRequestRecord,
   parseSessionRecord,
   pickUnusedAccentColorFromMembers,
+  serializeCashoutRecord,
   serializeCelebrationRecord,
   serializeChoreRecord,
   serializeCompletionRecord,
@@ -243,6 +245,77 @@ describe('store codecs', () => {
         icon: 'toothbrush',
         starter: true
       });
+    });
+
+    it('round-trips cashouts and rejects invalid cashout fields', () => {
+      const pending = parseCashoutRecord(
+        'co-1',
+        serializeCashoutRecord({
+          id: 'co-1',
+          kidId: 'k-1',
+          amountCents: 500,
+          vaultShareCents: 100,
+          status: 'pending',
+          createdAt: '2026-06-15T12:00:00.000Z'
+        })
+      );
+      expect(pending).toEqual({
+        id: 'co-1',
+        kidId: 'k-1',
+        amountCents: 500,
+        vaultShareCents: 100,
+        status: 'pending',
+        createdAt: '2026-06-15T12:00:00.000Z'
+      });
+
+      const approved = parseCashoutRecord(
+        'co-2',
+        serializeCashoutRecord({
+          id: 'co-2',
+          kidId: 'k-1',
+          amountCents: 400,
+          vaultShareCents: 80,
+          status: 'approved',
+          createdAt: '2026-06-15T12:00:00.000Z',
+          decidedAt: '2026-06-15T12:05:00.000Z',
+          decidedBy: 'p-1'
+        })
+      );
+      expect(approved).toEqual({
+        id: 'co-2',
+        kidId: 'k-1',
+        amountCents: 400,
+        vaultShareCents: 80,
+        status: 'approved',
+        createdAt: '2026-06-15T12:00:00.000Z',
+        decidedAt: '2026-06-15T12:05:00.000Z',
+        decidedBy: 'p-1'
+      });
+
+      expect(() =>
+        parseCashoutRecord('co-bad-kid', {
+          kidId: '',
+          amountCents: 500,
+          vaultShareCents: 100,
+          status: 'pending'
+        })
+      ).toThrow(StoreError);
+      expect(() =>
+        parseCashoutRecord('co-bad-amount', {
+          kidId: 'k-1',
+          amountCents: -10,
+          vaultShareCents: 0,
+          status: 'pending'
+        })
+      ).toThrow(StoreError);
+      expect(() =>
+        parseCashoutRecord('co-bad-status', {
+          kidId: 'k-1',
+          amountCents: 500,
+          vaultShareCents: 100,
+          status: 'unknown'
+        })
+      ).toThrow(StoreError);
     });
   });
 

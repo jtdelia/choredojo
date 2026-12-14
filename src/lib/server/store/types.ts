@@ -2,6 +2,7 @@ import type {
   AccentColorId,
   BeltId,
   BeltStep,
+  CashoutStatus,
   ChoreMode,
   ChoreRepeat,
   CompletionStatus,
@@ -192,6 +193,17 @@ export interface GoalRecord {
   targetCents: number;
   balanceCents: number;
   archivedAt?: string;
+}
+
+export interface CashoutRecord {
+  id: string;
+  kidId: string;
+  amountCents: number;
+  vaultShareCents: number;
+  status: CashoutStatus;
+  createdAt: string;
+  decidedAt?: string;
+  decidedBy?: string;
 }
 
 export type CelebrationKind = 'approval' | 'badge' | 'belt';
@@ -501,6 +513,11 @@ export interface ListGoalsOptions {
   includeArchived?: boolean;
 }
 
+export interface ListCashoutsOptions {
+  kidId?: string;
+  status?: CashoutStatus;
+}
+
 export interface CreateHabitInput {
   id?: string;
   name: string;
@@ -640,9 +657,10 @@ export interface FamilyStore {
     seenAt: string
   ): Promise<number>;
 
-  // Ledger & goals read queries
+  // Ledger, goals & cashouts read queries
   listLedgerEntries(options?: ListLedgerEntriesOptions): Promise<LedgerEntryRecord[]>;
   listGoals(options?: ListGoalsOptions): Promise<GoalRecord[]>;
+  listCashouts(options?: ListCashoutsOptions): Promise<CashoutRecord[]>;
 
   // Sessions
   createSession(input: CreateSessionInput): Promise<SessionRecord>;

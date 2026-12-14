@@ -3,6 +3,8 @@ import type { MemberRole } from './session-rules';
 
 export type LedgerPlace = 'spendable' | 'vault' | 'goal';
 
+export type CashoutStatus = 'pending' | 'approved' | 'denied' | 'cancelled';
+
 export type LedgerEntryKind =
   | 'chore_reward'
   | 'request_reward'
@@ -133,6 +135,24 @@ export function computeKidTotalBalanceCents(
     total += goalCents;
   }
   return total;
+}
+
+export function computeKidAvailableCents(
+  spendableCents: number,
+  pendingCashoutAmountsCents: readonly number[]
+): number {
+  assertCents(spendableCents);
+  let pendingTotal = 0;
+  for (const amountCents of pendingCashoutAmountsCents) {
+    assertCents(amountCents);
+    if (amountCents < 0) {
+      throw new RangeError(
+        `Pending cash-out amounts must be non-negative cents, received ${amountCents}.`
+      );
+    }
+    pendingTotal += amountCents;
+  }
+  return spendableCents - pendingTotal;
 }
 
 export function reconcileFamilyLedgers(

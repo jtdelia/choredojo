@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  computeKidAvailableCents,
   computeKidTotalBalanceCents,
   makeCompletionLedgerId,
   makeRequestLedgerId,
@@ -27,6 +28,22 @@ describe('ledger idempotency keys and balance calculation (Spec §§3.6, 5.1)', 
     expect(computeKidTotalBalanceCents(350, 200, [100, 450])).toBe(1100);
     expect(computeKidTotalBalanceCents(-50, 200, [])).toBe(150);
     expect(() => computeKidTotalBalanceCents(10.5, 0, [])).toThrow(RangeError);
+  });
+
+  it('computes Available as spendable minus pending cash-outs (including reference wallet state)', () => {
+    // Reference wallet state from docs/PLAN.md:
+    // $4.25 spendable, $4.00 goals, $1.00 Vault -> $9.25 Balance; $4.00 pending cash-out -> $0.25 Available
+    expect(computeKidTotalBalanceCents(425, 100, [400])).toBe(925);
+    expect(computeKidAvailableCents(425, [400])).toBe(25);
+
+    expect(computeKidAvailableCents(500, [])).toBe(500);
+    expect(computeKidAvailableCents(500, [150, 200])).toBe(150);
+    expect(computeKidAvailableCents(-75, [])).toBe(-75);
+    expect(computeKidAvailableCents(-75, [100])).toBe(-175);
+
+    expect(() => computeKidAvailableCents(12.5, [])).toThrow(RangeError);
+    expect(() => computeKidAvailableCents(500, [-10])).toThrow(RangeError);
+    expect(() => computeKidAvailableCents(500, [1.5])).toThrow(RangeError);
   });
 });
 

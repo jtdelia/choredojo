@@ -38,6 +38,16 @@ import {
   type UpdateChoreInput
 } from './core-loop-service';
 import {
+  createHabitsMethods,
+  type ChorePrefillHabitView,
+  type CreateFamilyHabitInput,
+  type HabitsServiceMethods,
+  type ParentHabitItemView,
+  type ParentHabitsView,
+  type ParentHabitsViewOptions,
+  type ParentKidHabitsView
+} from './habits-service';
+import {
   createGoogleIdTokenVerifier,
   generateDeviceLinkCode,
   generateSessionToken,
@@ -498,8 +508,10 @@ export type {
   ApproveCompletionTarget,
   ApproveDidRequestServiceResult,
   ChoreFormInput,
+  ChorePrefillHabitView,
   ChorePrefillRequestView,
   CompletionVersionExpectation,
+  CreateFamilyHabitInput,
   CreateKidRequestInput,
   KidHomeBalanceTileView,
   KidHomeBeltTileView,
@@ -517,11 +529,15 @@ export type {
   ParentChorePendingChangeView,
   ParentChoresView,
   ParentChoresViewOptions,
+  ParentHabitItemView,
+  ParentHabitsView,
+  ParentHabitsViewOptions,
+  ParentKidHabitsView,
   PendingApprovalsCount,
   UpdateChoreInput
 };
 
-export interface FamilyService extends CoreLoopServiceMethods {
+export interface FamilyService extends CoreLoopServiceMethods, HabitsServiceMethods {
   getFamilyStatus(): Promise<FamilyStatus>;
   getRevision(): Promise<FamilyRevision>;
   addLocalDays(day: LocalDay, deltaDays: number): LocalDay;
@@ -1133,8 +1149,18 @@ export function createFamilyService(deps: FamilyServiceDependencies): FamilyServ
     toMemberView
   });
 
+  const habits = createHabitsMethods({
+    store: deps.store,
+    clock: deps.clock,
+    createError: (code, message) => new FamilyServiceError(code, message),
+    requireStoreMethod: (method) => requireStoreMethod(deps.store, method),
+    requireParentAccess,
+    toMemberView
+  });
+
   return {
     ...coreLoop,
+    ...habits,
     async getFamilyStatus(): Promise<FamilyStatus> {
       const family = await deps.store.getFamily();
       const now = deps.clock.now();

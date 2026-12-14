@@ -2,6 +2,7 @@ import { FieldPath, FieldValue, type DocumentReference } from 'firebase-admin/fi
 import {
   getPinLockoutStatus,
   isSessionExpired,
+  MAX_HABITS_PER_KID,
   normalizeEmail,
   recordFailedPinAttempt,
   resetPinLockout,
@@ -212,7 +213,15 @@ export function createMemberStore(ctx: StoreContext): MemberStoreMethods {
         if (patch.vaultPct !== undefined) updated.vaultPct = patch.vaultPct;
         if (patch.minCashoutCents !== undefined) updated.minCashoutCents = patch.minCashoutCents;
         if (patch.allowNegative !== undefined) updated.allowNegative = patch.allowNegative;
-        if (patch.habitIds !== undefined) updated.habitIds = [...patch.habitIds];
+        if (patch.habitIds !== undefined) {
+          if (patch.habitIds.length > MAX_HABITS_PER_KID) {
+            throw new StoreError(
+              'habit_limit_exceeded',
+              `A kid can have at most ${MAX_HABITS_PER_KID} habits.`
+            );
+          }
+          updated.habitIds = [...patch.habitIds];
+        }
 
         tx.set(memberRef, serializeMemberRecord(updated));
         bumpFamilyRevision(tx, famRef, family);

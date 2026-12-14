@@ -1,8 +1,116 @@
 import { formatUsdCents } from '$lib/components/ui';
 import type { LedgerEntryKind, LedgerPlace } from '$lib/server/domain';
 
+export const GOAL_NAME_MAX_LENGTH = 60;
+export const GOAL_TARGET_MIN_CENTS = 1;
+export const GOAL_TARGET_MAX_CENTS = 1_000_000;
+export const GOAL_TARGET_PRESET_CENTS = [500, 1000, 2000, 5000] as const;
+
+export type ParseGoalDollarResult =
+  { readonly ok: true; readonly cents: number } | { readonly ok: false; readonly error: string };
+
+export interface GoalDepositPreview {
+  readonly maxDepositCents: number;
+  readonly appliedCents: number;
+  readonly cappedBy: 'none' | 'available' | 'remaining' | 'both';
+}
+
+const GOAL_DOLLAR_PATTERN = /^\$?\s*(\d+)(?:\.(\d{1,2}))?$/;
+
 function assertNever(value: never): never {
   throw new Error(`Unexpected wallet variant: ${String(value)}`);
+}
+
+function parsePositiveDollarString(
+  raw: string,
+  emptyError: string,
+  invalidError: string
+): ParseGoalDollarResult {
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) {
+    return { ok: false, error: emptyError };
+  }
+
+  const match = GOAL_DOLLAR_PATTERN.exec(trimmed);
+  if (!match) {
+    return { ok: false, error: invalidError };
+  }
+
+  const dollars = Number.parseInt(match[1], 10);
+  const centsPart = (match[2] ?? '').padEnd(2, '0');
+  const fractionalCents = Number.parseInt(centsPart, 10);
+  const totalCents = dollars * 100 + fractionalCents;
+
+  if (!Number.isSafeInteger(totalCents) || totalCents < GOAL_TARGET_MIN_CENTS) {
+    return { ok: false, error: invalidError };
+  }
+
+  return { ok: true, cents: totalCents };
+}
+
+export function parseGoalTargetToCents(raw: string, minCents = 0): ParseGoalDollarResult {
+  const parsed = parsePositiveDollarString(
+    raw,
+    'Enter a goal target of at least $0.01.',
+    'Enter a valid dollar target (up to 2 decimals).'
+  );
+  if (!parsed.ok) {
+    return parsed;
+  }
+  if (parsed.cents > GOAL_TARGET_MAX_CENTS) {
+    return {
+      ok: false,
+      error: `Goal target must be ${formatUsdCents(GOAL_TARGET_MAX_CENTS)} or less.`
+    };
+  }
+  if (minCents > 0 && parsed.cents < minCents) {
+    return {
+      ok: false,
+      error: `Target cannot be lower than the ${formatUsdCents(minCents)} already saved.`
+    };
+  }
+  return parsed;
+}
+
+export function parseGoalDepositInputToCents(raw: string): ParseGoalDollarResult {
+  const parsed = parsePositiveDollarString(
+    raw,
+    'Enter an amount to add.',
+    'Enter a valid dollar amount of at least $0.01.'
+  );
+  if (!parsed.ok) {
+    return parsed;
+  }
+  if (parsed.cents > GOAL_TARGET_MAX_CENTS) {
+    return {
+      ok: false,
+      error: `Amount must be ${formatUsdCents(GOAL_TARGET_MAX_CENTS)} or less.`
+    };
+  }
+  return parsed;
+}
+
+export function computeGoalDepositPreview(
+  requestedCents: number,
+  availableCents: number,
+  remainingCents: number
+): GoalDepositPreview {
+  const safeAvailable = Math.max(0, Math.trunc(availableCents));
+  const safeRemaining = Math.max(0, Math.trunc(remainingCents));
+  const safeRequested = Math.max(0, Math.trunc(requestedCents));
+  const maxDepositCents = Math.min(safeAvailable, safeRemaining);
+  const appliedCents = Math.min(safeRequested, maxDepositCents);
+
+  if (safeRequested <= maxDepositCents) {
+    return { maxDepositCents, appliedCents, cappedBy: 'none' };
+  }
+  if (safeAvailable < safeRemaining) {
+    return { maxDepositCents, appliedCents, cappedBy: 'available' };
+  }
+  if (safeRemaining < safeAvailable) {
+    return { maxDepositCents, appliedCents, cappedBy: 'remaining' };
+  }
+  return { maxDepositCents, appliedCents, cappedBy: 'both' };
 }
 
 export function formatSignedUsdCents(cents: number): string {

@@ -65,6 +65,12 @@ export type StoreErrorCode =
   | 'request_not_owner'
   | 'request_not_pending'
   | 'request_wrong_kind'
+  | 'goal_not_found'
+  | 'goal_not_owner'
+  | 'goal_archived'
+  | 'goal_target_below_balance'
+  | 'goal_already_reached'
+  | 'insufficient_available'
   | 'ledger_entry_already_exists'
   | 'session_not_found'
   | 'device_link_already_exists'
@@ -550,6 +556,41 @@ export interface ListCashoutsOptions {
   status?: CashoutStatus;
 }
 
+export interface CreateGoalInput {
+  id?: string;
+  kidId: string;
+  name: string;
+  targetCents: number;
+}
+
+export interface UpdateGoalInput {
+  goalId: string;
+  kidId?: string;
+  name?: string;
+  targetCents?: number;
+  allowTargetBelowBalance?: boolean;
+}
+
+export interface DepositToGoalInput {
+  goalId: string;
+  kidId: string;
+  amountCents: number;
+  at: string;
+  by?: string;
+  depositId?: string;
+  note?: string;
+}
+
+export interface DepositToGoalResult {
+  goal: GoalRecord;
+  member: MemberRecord;
+  depositedCents: number;
+  availableBeforeCents: number;
+  remainingBeforeCents: number;
+  spendableLedgerEntry: LedgerEntryRecord;
+  goalLedgerEntry: LedgerEntryRecord;
+}
+
 export interface CreateHabitInput {
   id?: string;
   name: string;
@@ -699,6 +740,12 @@ export interface FamilyStore {
     celebrationIds: readonly string[],
     seenAt: string
   ): Promise<number>;
+
+  // Goals
+  getGoal(goalId: string): Promise<GoalRecord | null>;
+  createGoal(input: CreateGoalInput): Promise<GoalRecord>;
+  updateGoal(input: UpdateGoalInput): Promise<GoalRecord>;
+  depositToGoal(input: DepositToGoalInput): Promise<DepositToGoalResult>;
 
   // Ledger, goals & cashouts read queries
   listLedgerEntries(options?: ListLedgerEntriesOptions): Promise<LedgerEntryRecord[]>;

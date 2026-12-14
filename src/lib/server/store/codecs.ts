@@ -693,6 +693,19 @@ export function parseGoalRecord(id: string, data: Record<string, unknown>): Goal
   return record;
 }
 
+export function serializeGoalRecord(record: GoalRecord): Record<string, unknown> {
+  const doc: Record<string, unknown> = {
+    kidId: record.kidId,
+    name: record.name,
+    targetCents: record.targetCents,
+    balanceCents: record.balanceCents
+  };
+  if (record.archivedAt !== undefined) {
+    doc.archivedAt = record.archivedAt;
+  }
+  return doc;
+}
+
 const VALID_CASHOUT_STATUSES = new Set<CashoutStatus>([
   'pending',
   'approved',

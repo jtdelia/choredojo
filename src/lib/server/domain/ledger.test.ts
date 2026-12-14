@@ -3,6 +3,7 @@ import {
   computeKidAvailableCents,
   computeKidTotalBalanceCents,
   makeCompletionLedgerId,
+  makeGoalDepositLedgerIds,
   makeRequestLedgerId,
   reconcileFamilyLedgers,
   type GoalBalanceLike,
@@ -11,7 +12,7 @@ import {
 } from './ledger';
 
 describe('ledger idempotency keys and balance calculation (Spec §§3.6, 5.1)', () => {
-  it('builds deterministic ledger document IDs for completions and requests', () => {
+  it('builds deterministic ledger document IDs for completions, requests, and goal deposits', () => {
     expect(makeCompletionLedgerId('chore-1_kid-1_2026-06-15')).toBe(
       'completion_chore-1_kid-1_2026-06-15'
     );
@@ -19,9 +20,15 @@ describe('ledger idempotency keys and balance calculation (Spec §§3.6, 5.1)', 
       'completion_chore-1_race_2026-06-15'
     );
     expect(makeRequestLedgerId('req-42')).toBe('request_req-42');
+    expect(makeGoalDepositLedgerIds('dep-99')).toEqual({
+      spendableId: 'goal_deposit_dep-99_spendable',
+      goalId: 'goal_deposit_dep-99_goal'
+    });
 
     expect(() => makeCompletionLedgerId('  ')).toThrow(RangeError);
     expect(() => makeRequestLedgerId('')).toThrow(RangeError);
+    expect(() => makeGoalDepositLedgerIds('')).toThrow(RangeError);
+    expect(() => makeGoalDepositLedgerIds('bad/id')).toThrow(RangeError);
   });
 
   it('computes total kid Balance as spendable + vault + all goals', () => {

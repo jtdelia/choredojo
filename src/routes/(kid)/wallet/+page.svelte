@@ -1,4 +1,7 @@
 <script lang="ts">
+  import { invalidateAll } from '$app/navigation';
+  import AddGoalMoneySheet from '$lib/components/kid/AddGoalMoneySheet.svelte';
+  import GoalEditorSheet from '$lib/components/kid/GoalEditorSheet.svelte';
   import {
     formatLedgerKindLabel,
     formatLedgerPlaceLabel,
@@ -7,11 +10,36 @@
     ledgerPlaceBadgeClasses
   } from '$lib/components/kid/wallet-helpers';
   import { CountUpAmount, formatUsdCents } from '$lib/components/ui';
+  import type { KidWalletGoalItemView } from '$lib/server/family-service';
   import type { PageData } from './$types';
 
   let { data }: { data: PageData } = $props();
 
   const wallet = $derived(data.wallet);
+
+  let editorOpen = $state(false);
+  let editingGoal = $state<KidWalletGoalItemView | null>(null);
+  let depositOpen = $state(false);
+  let depositingGoal = $state<KidWalletGoalItemView | null>(null);
+
+  function openNewGoal(): void {
+    editingGoal = null;
+    editorOpen = true;
+  }
+
+  function openEditGoal(goal: KidWalletGoalItemView): void {
+    editingGoal = goal;
+    editorOpen = true;
+  }
+
+  function openAddMoney(goal: KidWalletGoalItemView): void {
+    depositingGoal = goal;
+    depositOpen = true;
+  }
+
+  async function refreshWallet(): Promise<void> {
+    await invalidateAll();
+  }
 </script>
 
 <svelte:head>
@@ -119,14 +147,25 @@
     {/if}
 
     <section aria-label="Goals" data-testid="wallet-goals-section" class="space-y-3">
-      <div class="flex items-center justify-between gap-2">
-        <h2 class="text-sm font-bold tracking-wide text-ink-secondary uppercase">Goals</h2>
-        <span
-          data-testid="wallet-goals-total"
-          class="rounded-full bg-surface-subtle px-2.5 py-0.5 text-xs font-semibold text-ink-secondary tabular-nums"
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div class="flex items-center gap-2">
+          <h2 class="text-sm font-bold tracking-wide text-ink-secondary uppercase">Goals</h2>
+          <span
+            data-testid="wallet-goals-total"
+            class="rounded-full bg-surface-subtle px-2.5 py-0.5 text-xs font-semibold text-ink-secondary tabular-nums"
+          >
+            {formatUsdCents(wallet.summary.goalsCents)} saved
+          </span>
+        </div>
+
+        <button
+          type="button"
+          onclick={openNewGoal}
+          data-testid="wallet-new-goal-button"
+          class="inline-flex min-h-[44px] items-center justify-center rounded-xl bg-accent px-3.5 py-2 text-sm font-bold text-on-accent transition-colors hover:bg-accent-strong focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
         >
-          {formatUsdCents(wallet.summary.goalsCents)} saved
-        </span>
+          New goal
+        </button>
       </div>
 
       {#if wallet.goals.length > 0}
@@ -165,6 +204,28 @@
                 </span>
                 <span class="font-semibold text-accent-strong">{goal.progressPct}%</span>
               </div>
+
+              <div class="mt-3 flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onclick={() => openAddMoney(goal)}
+                  disabled={goal.reached}
+                  data-testid="wallet-goal-add-money-button"
+                  aria-label={`Add money to ${goal.name}`}
+                  class="inline-flex min-h-[44px] flex-1 items-center justify-center rounded-xl bg-accent-soft px-3.5 py-2 text-sm font-bold text-accent-strong transition-colors hover:bg-accent hover:text-on-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {goal.reached ? 'Target reached' : 'Add money'}
+                </button>
+                <button
+                  type="button"
+                  onclick={() => openEditGoal(goal)}
+                  data-testid="wallet-goal-edit-button"
+                  aria-label={`Edit ${goal.name}`}
+                  class="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl border border-border-strong bg-canvas px-3.5 py-2 text-sm font-semibold text-ink transition-colors hover:bg-surface-subtle focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+                >
+                  Edit
+                </button>
+              </div>
             </li>
           {/each}
         </ul>
@@ -177,6 +238,13 @@
           <p class="mt-1 text-xs text-ink-secondary">
             Goals let you set money aside toward something you want to save up for.
           </p>
+          <button
+            type="button"
+            onclick={openNewGoal}
+            class="mt-3 inline-flex min-h-[44px] items-center justify-center rounded-xl bg-accent px-4 py-2 text-sm font-bold text-on-accent transition-colors hover:bg-accent-strong focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+          >
+            Create your first goal
+          </button>
         </div>
       {/if}
     </section>
@@ -250,6 +318,21 @@
       {/if}
     </section>
   </div>
+
+  <GoalEditorSheet
+    bind:open={editorOpen}
+    accent={wallet.kid.color}
+    goal={editingGoal}
+    onSaved={refreshWallet}
+  />
+
+  <AddGoalMoneySheet
+    bind:open={depositOpen}
+    accent={wallet.kid.color}
+    goal={depositingGoal}
+    availableCents={wallet.summary.availableCents}
+    onDeposited={refreshWallet}
+  />
 {:else}
   <section class="rounded-2xl border border-border bg-surface p-6 text-center shadow-sm">
     <h1 class="text-lg font-bold text-ink">Choose a kid profile</h1>

@@ -278,7 +278,7 @@
               savingPicker = true;
               return async ({ update }) => {
                 savingPicker = false;
-                await update();
+                await update({ reset: false });
               };
             }}
             class="mt-4 space-y-4"

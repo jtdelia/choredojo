@@ -100,6 +100,7 @@ export async function lockBoardRequest(): Promise<LockBoardResult> {
 export async function touchBoardActivityRequest(): Promise<{
   ok: boolean;
   parentUnlocked?: boolean;
+  activeMemberId?: string | null;
 }> {
   try {
     const response = await fetch('/api/profile/touch-board', {
@@ -114,10 +115,12 @@ export async function touchBoardActivityRequest(): Promise<{
     const payload = (await response.json().catch(() => ({}))) as {
       ok?: boolean;
       parentUnlocked?: boolean;
+      activeMemberId?: string | null;
     };
     return {
       ok: Boolean(payload.ok),
-      parentUnlocked: payload.parentUnlocked
+      parentUnlocked: payload.parentUnlocked,
+      activeMemberId: payload.activeMemberId
     };
   } catch {
     return { ok: false };

@@ -549,11 +549,15 @@ function selectNearestGoal(goals: readonly GoalRecord[]): KidHomeNearestGoalView
     }
     const remaining = Math.max(0, goal.targetCents - goal.balanceCents);
     const ratio = Math.min(1, Math.max(0, goal.balanceCents / goal.targetCents));
-    if (
+    const isCloser =
       best === null ||
       ratio > best.ratio ||
-      (ratio === best.ratio && remaining < best.remaining)
-    ) {
+      (ratio === best.ratio && remaining < best.remaining) ||
+      (ratio === best.ratio &&
+        remaining === best.remaining &&
+        (goal.name.localeCompare(best.goal.name, 'en-US') < 0 ||
+          (goal.name === best.goal.name && goal.id.localeCompare(best.goal.id) < 0)));
+    if (isCloser) {
       best = { goal, ratio, remaining };
     }
   }
@@ -607,10 +611,12 @@ export function mapStoreError(
     case 'chore_not_found':
     case 'completion_not_found':
     case 'request_not_found':
+    case 'goal_not_found':
       return createError('not_found', error.message);
     case 'chore_not_assigned':
     case 'completion_not_owner':
     case 'request_not_owner':
+    case 'goal_not_owner':
     case 'member_archived':
       return createError('forbidden', error.message);
     case 'chore_not_due':
@@ -620,6 +626,9 @@ export function mapStoreError(
     case 'completion_stale':
     case 'request_not_pending':
     case 'request_wrong_kind':
+    case 'goal_archived':
+    case 'goal_already_reached':
+    case 'insufficient_available':
     case 'ledger_entry_already_exists':
     case 'member_not_kid':
     case 'member_not_archived':
@@ -632,6 +641,7 @@ export function mapStoreError(
       return createError('device_link_invalid', error.message);
     case 'session_not_found':
       return createError('unauthenticated', error.message);
+    case 'goal_target_below_balance':
     case 'invalid_document':
       return createError('validation_error', error.message);
     default:

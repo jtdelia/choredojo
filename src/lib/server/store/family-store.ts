@@ -6,6 +6,7 @@ import { createCompletionStore } from './completion-store';
 import { createStoreContext } from './context';
 import { createExportStore } from './export-store';
 import { createFamilyCoreStore } from './family-core-store';
+import { createGoalStore } from './goal-store';
 import { createHabitStore } from './habit-store';
 import { createLedgerStore } from './ledger-store';
 import { createMemberStore } from './member-store';
@@ -34,10 +35,13 @@ export type {
   CreateDeviceLinkInput,
   CreateFamilySetupInput,
   CreateFamilySetupResult,
+  CreateGoalInput,
   CreateHabitInput,
   CreateMemberInput,
   CreateRequestInput,
   CreateSessionInput,
+  DepositToGoalInput,
+  DepositToGoalResult,
   DeviceLinkRecord,
   ExportedDocument,
   FamilyDataExport,
@@ -67,6 +71,7 @@ export type {
   UndoCompletionInput,
   UpdateChorePatch,
   UpdateFamilySettingsPatch,
+  UpdateGoalInput,
   UpdateMemberPatch,
   UpdateSessionPatch
 } from './types';
@@ -82,6 +87,7 @@ export function createFamilyStore(db?: Firestore): FamilyStore {
     ...createCompletionStore(ctx),
     ...createRequestStore(ctx),
     ...createCelebrationStore(ctx),
+    ...createGoalStore(ctx),
     ...createLedgerStore(ctx),
     ...createAuthStore(ctx),
     ...createExportStore(ctx)

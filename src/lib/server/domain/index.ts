@@ -50,13 +50,24 @@ export {
   type ResolvedIcon
 } from '../../icons';
 export {
+  computeGoalDepositCapCents,
+  GOAL_NAME_MAX_LENGTH,
+  GOAL_NAME_MIN_LENGTH,
+  GOAL_TARGET_MAX_CENTS,
+  GOAL_TARGET_MIN_CENTS,
+  validateGoalName,
+  validateGoalTargetCents
+} from './goals';
+export {
   computeKidAvailableCents,
   computeKidTotalBalanceCents,
   makeCompletionLedgerId,
+  makeGoalDepositLedgerIds,
   makeRequestLedgerId,
   reconcileFamilyLedgers,
   type CashoutStatus,
   type GoalBalanceLike,
+  type GoalDepositLedgerIds,
   type LedgerDiscrepancy,
   type LedgerEntryKind,
   type LedgerEntryLike,

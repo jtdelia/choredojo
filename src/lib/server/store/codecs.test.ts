@@ -10,6 +10,7 @@ import {
   parseDeviceLinkRecord,
   parseFamilyRecord,
   parseGoalRecord,
+  serializeGoalRecord,
   parseHabitRecord,
   parseLedgerEntryRecord,
   parseMemberRecord,
@@ -216,18 +217,42 @@ describe('store codecs', () => {
         })
       ).toThrow(StoreError);
 
-      const goal = parseGoalRecord('g-1', {
-        kidId: 'k-1',
-        name: 'Lego Set',
-        targetCents: 2500,
-        balanceCents: 400
-      });
+      const goal = parseGoalRecord(
+        'g-1',
+        serializeGoalRecord({
+          id: 'g-1',
+          kidId: 'k-1',
+          name: 'Lego Set',
+          targetCents: 2500,
+          balanceCents: 400
+        })
+      );
       expect(goal).toEqual({
         id: 'g-1',
         kidId: 'k-1',
         name: 'Lego Set',
         targetCents: 2500,
         balanceCents: 400
+      });
+
+      const archivedGoal = parseGoalRecord(
+        'g-2',
+        serializeGoalRecord({
+          id: 'g-2',
+          kidId: 'k-1',
+          name: 'Old Bike',
+          targetCents: 5000,
+          balanceCents: 0,
+          archivedAt: '2026-06-15T12:00:00.000Z'
+        })
+      );
+      expect(archivedGoal).toEqual({
+        id: 'g-2',
+        kidId: 'k-1',
+        name: 'Old Bike',
+        targetCents: 5000,
+        balanceCents: 0,
+        archivedAt: '2026-06-15T12:00:00.000Z'
       });
 
       const habit = parseHabitRecord(

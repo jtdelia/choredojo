@@ -1,10 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import type { LedgerEntryKind } from '$lib/server/domain';
 import {
+  computeGoalDepositPreview,
   formatLedgerKindLabel,
   formatLedgerPlaceLabel,
   formatLedgerTimestamp,
-  formatSignedUsdCents
+  formatSignedUsdCents,
+  parseGoalDepositInputToCents,
+  parseGoalTargetToCents
 } from './wallet-helpers';
 
 describe('wallet-helpers', () => {
@@ -65,5 +68,57 @@ describe('wallet-helpers', () => {
     // Invalid timezone falls back cleanly to UTC
     const utcFallback = formatLedgerTimestamp('2026-06-15T18:05:00.000Z', 'Invalid/Zone');
     expect(utcFallback).toContain('Jun 15');
+  });
+
+  it('parses goal targets in USD and enforces minimum saved-balance floor', () => {
+    expect(parseGoalTargetToCents('10')).toEqual({ ok: true, cents: 1000 });
+    expect(parseGoalTargetToCents('$12.5')).toEqual({ ok: true, cents: 1250 });
+    expect(parseGoalTargetToCents('0.01')).toEqual({ ok: true, cents: 1 });
+    expect(parseGoalTargetToCents('4.00', 400)).toEqual({ ok: true, cents: 400 });
+
+    expect(parseGoalTargetToCents('3.99', 400).ok).toBe(false);
+    expect(parseGoalTargetToCents('0').ok).toBe(false);
+    expect(parseGoalTargetToCents('-5').ok).toBe(false);
+    expect(parseGoalTargetToCents('10000.01').ok).toBe(false);
+    expect(parseGoalTargetToCents('abc').ok).toBe(false);
+    expect(parseGoalTargetToCents('').ok).toBe(false);
+  });
+
+  it('parses deposit inputs and previews capped amounts against Available and remaining to target', () => {
+    expect(parseGoalDepositInputToCents('2.50')).toEqual({ ok: true, cents: 250 });
+    expect(parseGoalDepositInputToCents('$0.25')).toEqual({ ok: true, cents: 25 });
+    expect(parseGoalDepositInputToCents('0').ok).toBe(false);
+    expect(parseGoalDepositInputToCents('-1').ok).toBe(false);
+
+    // Uncapped
+    expect(computeGoalDepositPreview(100, 500, 600)).toEqual({
+      maxDepositCents: 500,
+      appliedCents: 100,
+      cappedBy: 'none'
+    });
+    // Capped by Available
+    expect(computeGoalDepositPreview(500, 25, 600)).toEqual({
+      maxDepositCents: 25,
+      appliedCents: 25,
+      cappedBy: 'available'
+    });
+    // Capped by remaining to target
+    expect(computeGoalDepositPreview(500, 1000, 200)).toEqual({
+      maxDepositCents: 200,
+      appliedCents: 200,
+      cappedBy: 'remaining'
+    });
+    // Capped equally by both
+    expect(computeGoalDepositPreview(500, 200, 200)).toEqual({
+      maxDepositCents: 200,
+      appliedCents: 200,
+      cappedBy: 'both'
+    });
+    // Negative Available clamps to 0
+    expect(computeGoalDepositPreview(100, -50, 600)).toEqual({
+      maxDepositCents: 0,
+      appliedCents: 0,
+      cappedBy: 'available'
+    });
   });
 });

@@ -122,6 +122,22 @@ export function makeRequestLedgerId(requestId: string): string {
   return `request_${requireNonEmptyId(requestId, 'requestId')}`;
 }
 
+export interface GoalDepositLedgerIds {
+  spendableId: string;
+  goalId: string;
+}
+
+export function makeGoalDepositLedgerIds(depositId: string): GoalDepositLedgerIds {
+  const normalized = requireNonEmptyId(depositId, 'depositId');
+  if (normalized.includes('/')) {
+    throw new RangeError('depositId must not contain "/".');
+  }
+  return {
+    spendableId: `goal_deposit_${normalized}_spendable`,
+    goalId: `goal_deposit_${normalized}_goal`
+  };
+}
+
 export function computeKidTotalBalanceCents(
   spendableCents: number,
   vaultCents: number,

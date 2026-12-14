@@ -38,6 +38,15 @@ import {
   type UpdateChoreInput
 } from './core-loop-service';
 import {
+  createGoalsMethods,
+  type CreateKidGoalInput,
+  type DepositToKidGoalInput,
+  type DepositToKidGoalResult,
+  type GoalsServiceMethods,
+  type ParentOnlyGoalAction,
+  type UpdateKidGoalInput
+} from './goals-service';
+import {
   createWalletMethods,
   type KidWalletGoalItemView,
   type KidWalletLedgerEntryView,
@@ -534,6 +543,12 @@ export type {
   ParentChoresViewOptions,
   PendingApprovalsCount,
   UpdateChoreInput,
+  CreateKidGoalInput,
+  DepositToKidGoalInput,
+  DepositToKidGoalResult,
+  GoalsServiceMethods,
+  ParentOnlyGoalAction,
+  UpdateKidGoalInput,
   KidWalletGoalItemView,
   KidWalletLedgerEntryView,
   KidWalletPendingCashoutView,
@@ -542,7 +557,8 @@ export type {
   WalletServiceMethods
 };
 
-export interface FamilyService extends CoreLoopServiceMethods, WalletServiceMethods {
+export interface FamilyService
+  extends CoreLoopServiceMethods, WalletServiceMethods, GoalsServiceMethods {
   getFamilyStatus(): Promise<FamilyStatus>;
   getRevision(): Promise<FamilyRevision>;
   addLocalDays(day: LocalDay, deltaDays: number): LocalDay;
@@ -1171,9 +1187,19 @@ export function createFamilyService(deps: FamilyServiceDependencies): FamilyServ
     tryParentAccess
   });
 
+  const goals = createGoalsMethods({
+    store: deps.store,
+    clock: deps.clock,
+    createError: (code, message) => new FamilyServiceError(code, message),
+    requireStoreMethod: (method) => requireStoreMethod(deps.store, method),
+    requireLiveSession,
+    requireActiveKidAccess
+  });
+
   return {
     ...coreLoop,
     ...wallet,
+    ...goals,
     async getFamilyStatus(): Promise<FamilyStatus> {
       const family = await deps.store.getFamily();
       const now = deps.clock.now();

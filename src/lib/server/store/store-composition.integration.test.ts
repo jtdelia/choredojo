@@ -18,6 +18,7 @@ import {
 import { createExportStore } from './export-store';
 import { createFamilyCoreStore } from './family-core-store';
 import { createFamilyStore } from './family-store';
+import { createGoalStore } from './goal-store';
 import { createHabitStore } from './habit-store';
 import { createLedgerStore } from './ledger-store';
 import { createMemberStore } from './member-store';
@@ -110,6 +111,7 @@ describe('modular Firestore store composition (emulator integration)', () => {
       ...createCompletionStore(ctx),
       ...createRequestStore(ctx),
       ...createCelebrationStore(ctx),
+      ...createGoalStore(ctx),
       ...createLedgerStore(ctx),
       ...createAuthStore(ctx),
       ...createExportStore(ctx)

@@ -1,6 +1,16 @@
 import { randomUUID } from 'node:crypto';
 import { formatPinLockoutMessage } from '$lib/pin-lockout';
 import {
+  createBoardMethods,
+  type BoardServiceMethods,
+  type FamilyBoardChoreItemView,
+  type FamilyBoardChoreStatus,
+  type FamilyBoardHabitItemView,
+  type FamilyBoardKidColumnView,
+  type FamilyBoardTodayProgressView,
+  type FamilyBoardView
+} from './board-service';
+import {
   createCashoutMethods,
   type ApproveCashoutServiceResult,
   type CashoutServiceMethods
@@ -146,6 +156,7 @@ import {
   getPinLockoutStatus,
   getStarterChorePreset,
   getStarterHabitPreset,
+  isBoardKidIdle,
   isBoardParentIdle,
   isParentEmailAllowed,
   isSessionExpired,
@@ -584,12 +595,19 @@ export type {
   ApproveCompletionServiceResult,
   ApproveCompletionTarget,
   ApproveDidRequestServiceResult,
+  BoardServiceMethods,
   ChoreFormInput,
   ChorePrefillHabitView,
   ChorePrefillRequestView,
   CompletionVersionExpectation,
   CreateFamilyHabitInput,
   CreateKidRequestInput,
+  FamilyBoardChoreItemView,
+  FamilyBoardChoreStatus,
+  FamilyBoardHabitItemView,
+  FamilyBoardKidColumnView,
+  FamilyBoardTodayProgressView,
+  FamilyBoardView,
   KidHomeBalanceTileView,
   KidHomeBeltTileView,
   KidHomeChoreItemView,
@@ -663,6 +681,7 @@ export type {
 export interface FamilyService
   extends
     CoreLoopServiceMethods,
+    BoardServiceMethods,
     HabitsServiceMethods,
     WalletServiceMethods,
     GoalsServiceMethods,
@@ -1270,6 +1289,18 @@ export function createFamilyService(deps: FamilyServiceDependencies): FamilyServ
       );
     }
 
+    if (storedSession.kind === 'board' && isBoardKidIdle(storedSession.lastSeenAt, now)) {
+      const updateSession = requireStoreMethod(deps.store, 'updateSession');
+      await updateSession(storedSession.tokenHash, {
+        activeMemberId: null,
+        parentUnlockedAt: null
+      });
+      throw new FamilyServiceError(
+        'forbidden',
+        'Kid profile on this family board has timed out. Please enter your PIN again.'
+      );
+    }
+
     return {
       storedSession,
       kid: active,
@@ -1373,8 +1404,17 @@ export function createFamilyService(deps: FamilyServiceDependencies): FamilyServ
     logger: deps.logger
   });
 
+  const board = createBoardMethods({
+    store: deps.store,
+    clock: deps.clock,
+    createError: (code, message) => new FamilyServiceError(code, message),
+    requireStoreMethod: (method) => requireStoreMethod(deps.store, method),
+    requireLiveSession
+  });
+
   return {
     ...coreLoop,
+    ...board,
     ...habits,
     ...wallet,
     ...goals,
@@ -1708,6 +1748,9 @@ export function createFamilyService(deps: FamilyServiceDependencies): FamilyServ
                 activeRole = 'parent';
                 patch.parentUnlockedAt = nowIso;
               }
+            } else if (isBoardKidIdle(record.lastSeenAt, now)) {
+              patch.activeMemberId = null;
+              patch.parentUnlockedAt = null;
             } else {
               activeRole = 'kid';
             }

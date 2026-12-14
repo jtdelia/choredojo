@@ -257,6 +257,7 @@ export {
   DEVICE_LINK_CODE_LENGTH,
   DEVICE_LINK_TTL_MS,
   evaluateProfileSwitch,
+  isBoardKidIdle,
   isBoardParentIdle,
   isSessionExpired,
   SESSION_TTL_DAYS,

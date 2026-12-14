@@ -1,6 +1,11 @@
 export const BOARD_IDLE_RETURN_MS = 2 * 60 * 1000;
+export const BOARD_PARENT_IDLE_RETURN_MS = 5 * 60 * 1000;
 export const BOARD_IDLE_RETRY_INITIAL_MS = 5 * 1000;
 export const BOARD_ACTIVITY_REFRESH_MS = 60 * 1000;
+
+export function getBoardIdleTimeoutMs(isParentUnlocked: boolean): number {
+  return isParentUnlocked ? BOARD_PARENT_IDLE_RETURN_MS : BOARD_IDLE_RETURN_MS;
+}
 
 export interface BoardIdleTargetLike {
   addEventListener(type: string, listener: () => void, options?: AddEventListenerOptions): void;

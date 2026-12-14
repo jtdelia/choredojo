@@ -3,6 +3,8 @@ import {
   BOARD_ACTIVITY_REFRESH_MS,
   BOARD_IDLE_RETRY_INITIAL_MS,
   BOARD_IDLE_RETURN_MS,
+  BOARD_PARENT_IDLE_RETURN_MS,
+  getBoardIdleTimeoutMs,
   startBoardIdleTimer,
   type BoardIdleTargetLike
 } from './board-idle.svelte';
@@ -167,6 +169,35 @@ describe('board 2-minute idle return timer', () => {
     fake.emit('touchstart');
     expect(onActivity).toHaveBeenCalledTimes(2);
     expect(onIdle).not.toHaveBeenCalled();
+
+    stop();
+  });
+
+  it('uses 2 minutes for Kid profiles and 5 minutes for Parent unlock on a Family board', async () => {
+    expect(BOARD_IDLE_RETURN_MS).toBe(2 * 60 * 1000);
+    expect(BOARD_PARENT_IDLE_RETURN_MS).toBe(5 * 60 * 1000);
+    expect(getBoardIdleTimeoutMs(false)).toBe(BOARD_IDLE_RETURN_MS);
+    expect(getBoardIdleTimeoutMs(true)).toBe(BOARD_PARENT_IDLE_RETURN_MS);
+
+    const fake = createFakeTarget();
+    const onIdle = vi.fn();
+
+    const stop = startBoardIdleTimer({
+      onIdle,
+      timeoutMs: getBoardIdleTimeoutMs(true),
+      target: fake.target
+    });
+
+    // Still unlocked after 2 minutes (kid timeout) and even 4m59s
+    await vi.advanceTimersByTimeAsync(BOARD_IDLE_RETURN_MS);
+    expect(onIdle).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(BOARD_PARENT_IDLE_RETURN_MS - BOARD_IDLE_RETURN_MS - 1000);
+    expect(onIdle).not.toHaveBeenCalled();
+
+    // Fires at 5 minutes idle
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(onIdle).toHaveBeenCalledTimes(1);
 
     stop();
   });

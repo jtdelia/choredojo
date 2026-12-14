@@ -38,6 +38,15 @@ import {
   type UpdateChoreInput
 } from './core-loop-service';
 import {
+  createWalletMethods,
+  type KidWalletGoalItemView,
+  type KidWalletLedgerEntryView,
+  type KidWalletPendingCashoutView,
+  type KidWalletSummaryView,
+  type KidWalletView,
+  type WalletServiceMethods
+} from './wallet-service';
+import {
   createGoogleIdTokenVerifier,
   generateDeviceLinkCode,
   generateSessionToken,
@@ -524,10 +533,16 @@ export type {
   ParentChoresView,
   ParentChoresViewOptions,
   PendingApprovalsCount,
-  UpdateChoreInput
+  UpdateChoreInput,
+  KidWalletGoalItemView,
+  KidWalletLedgerEntryView,
+  KidWalletPendingCashoutView,
+  KidWalletSummaryView,
+  KidWalletView,
+  WalletServiceMethods
 };
 
-export interface FamilyService extends CoreLoopServiceMethods {
+export interface FamilyService extends CoreLoopServiceMethods, WalletServiceMethods {
   getFamilyStatus(): Promise<FamilyStatus>;
   getRevision(): Promise<FamilyRevision>;
   addLocalDays(day: LocalDay, deltaDays: number): LocalDay;
@@ -1147,8 +1162,18 @@ export function createFamilyService(deps: FamilyServiceDependencies): FamilyServ
     toMemberView
   });
 
+  const wallet = createWalletMethods({
+    store: deps.store,
+    clock: deps.clock,
+    createError: (code, message) => new FamilyServiceError(code, message),
+    requireStoreMethod: (method) => requireStoreMethod(deps.store, method),
+    requireActiveKidAccess,
+    tryParentAccess
+  });
+
   return {
     ...coreLoop,
+    ...wallet,
     async getFamilyStatus(): Promise<FamilyStatus> {
       const family = await deps.store.getFamily();
       const now = deps.clock.now();

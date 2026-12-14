@@ -11,6 +11,7 @@ import {
   type AccentColorId,
   type BeltId,
   type BeltStep,
+  type CashoutStatus,
   type ChoreMode,
   type ChoreRepeat,
   type CompletionStatus,
@@ -25,6 +26,7 @@ import {
   FAMILY_DOC_PATH,
   StoreError,
   type ApprovalCelebrationPayload,
+  type CashoutRecord,
   type CelebrationKind,
   type CelebrationRecord,
   type ChoreRecord,
@@ -688,6 +690,83 @@ export function parseGoalRecord(id: string, data: Record<string, unknown>): Goal
     record.archivedAt = data.archivedAt;
   }
   return record;
+}
+
+const VALID_CASHOUT_STATUSES = new Set<CashoutStatus>([
+  'pending',
+  'approved',
+  'denied',
+  'cancelled'
+]);
+
+export function parseCashoutRecord(id: string, data: Record<string, unknown>): CashoutRecord {
+  if (typeof data.kidId !== 'string' || data.kidId.trim() === '') {
+    throw new StoreError('invalid_document', `Invalid cashouts/${id}: "kidId" is required.`);
+  }
+  if (
+    typeof data.amountCents !== 'number' ||
+    !Number.isSafeInteger(data.amountCents) ||
+    data.amountCents <= 0
+  ) {
+    throw new StoreError(
+      'invalid_document',
+      `Invalid cashouts/${id}: "amountCents" must be a positive safe integer.`
+    );
+  }
+  const vaultShareCents =
+    data.vaultShareCents === undefined
+      ? 0
+      : typeof data.vaultShareCents === 'number' &&
+          Number.isSafeInteger(data.vaultShareCents) &&
+          data.vaultShareCents >= 0
+        ? data.vaultShareCents
+        : null;
+  if (vaultShareCents === null) {
+    throw new StoreError(
+      'invalid_document',
+      `Invalid cashouts/${id}: "vaultShareCents" must be a non-negative safe integer.`
+    );
+  }
+  const rawStatus = data.status;
+  if (typeof rawStatus !== 'string' || !VALID_CASHOUT_STATUSES.has(rawStatus as CashoutStatus)) {
+    throw new StoreError(
+      'invalid_document',
+      `Invalid cashouts/${id}: "status" must be pending, approved, denied, or cancelled.`
+    );
+  }
+
+  const record: CashoutRecord = {
+    id,
+    kidId: data.kidId,
+    amountCents: data.amountCents,
+    vaultShareCents,
+    status: rawStatus as CashoutStatus,
+    createdAt: typeof data.createdAt === 'string' ? data.createdAt : ''
+  };
+  if (typeof data.decidedAt === 'string' && data.decidedAt !== '') {
+    record.decidedAt = data.decidedAt;
+  }
+  if (typeof data.decidedBy === 'string' && data.decidedBy !== '') {
+    record.decidedBy = data.decidedBy;
+  }
+  return record;
+}
+
+export function serializeCashoutRecord(record: CashoutRecord): Record<string, unknown> {
+  const doc: Record<string, unknown> = {
+    kidId: record.kidId,
+    amountCents: record.amountCents,
+    vaultShareCents: record.vaultShareCents,
+    status: record.status,
+    createdAt: record.createdAt
+  };
+  if (record.decidedAt !== undefined) {
+    doc.decidedAt = record.decidedAt;
+  }
+  if (record.decidedBy !== undefined) {
+    doc.decidedBy = record.decidedBy;
+  }
+  return doc;
 }
 
 export function parseCelebrationRecord(

@@ -7,7 +7,7 @@ import {
 } from './live-updates.svelte';
 
 function createFakeEnvironment(initialVisibility: DocumentVisibilityState = 'visible') {
-  const windowListeners = new Map<string, Set<() => void>>();
+  const windowListeners = new Map<string, Set<(event?: { persisted?: boolean }) => void>>();
   const docListeners = new Map<string, Set<() => void>>();
 
   const win: LiveUpdatesWindowLike = {
@@ -48,6 +48,11 @@ function createFakeEnvironment(initialVisibility: DocumentVisibilityState = 'vis
     emitFocus() {
       for (const listener of windowListeners.get('focus') ?? []) {
         listener();
+      }
+    },
+    emitPageShow(persisted: boolean) {
+      for (const listener of windowListeners.get('pageshow') ?? []) {
+        listener({ persisted });
       }
     },
     setVisibility(next: DocumentVisibilityState) {
@@ -163,6 +168,36 @@ describe('live updates helper (focus, visibility, and 30s /api/rev polling)', ()
 
     await vi.advanceTimersByTimeAsync(LIVE_UPDATE_POLL_INTERVAL_MS);
     expect(invalidateAll).toHaveBeenCalledTimes(1);
+
+    controller.stop();
+  });
+
+  it('reloads on BFCache pageshow restore in standalone PWA mode and polls /api/rev with cache no-store', async () => {
+    const env = createFakeEnvironment('visible');
+    const invalidateAll = vi.fn(async () => {});
+    const fetchFn = vi.fn(async () => new Response(JSON.stringify({ rev: 5 }), { status: 200 }));
+
+    const controller = startLiveUpdates({
+      initialRev: 5,
+      invalidateAll,
+      fetchFn,
+      windowObj: env.win,
+      documentObj: env.doc
+    });
+
+    env.emitPageShow(false);
+    await vi.runAllTicks();
+    expect(invalidateAll).not.toHaveBeenCalled();
+
+    env.emitPageShow(true);
+    await vi.runAllTicks();
+    expect(invalidateAll).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(LIVE_UPDATE_POLL_INTERVAL_MS);
+    expect(fetchFn).toHaveBeenCalledWith(
+      '/api/rev',
+      expect.objectContaining({ method: 'GET', cache: 'no-store' })
+    );
 
     controller.stop();
   });

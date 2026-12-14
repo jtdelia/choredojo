@@ -498,6 +498,7 @@ describe('store codecs', () => {
           mode: 'each',
           status: 'sent_back',
           rewardCents: 100,
+          penaltyCents: 75,
           submittedAt: '2026-06-15T18:00:00.000Z',
           decidedAt: '2026-06-16T10:00:00.000Z',
           decidedBy: 'p-1',
@@ -505,6 +506,7 @@ describe('store codecs', () => {
         })
       );
       expect(pastSentBack.cannotRedo).toBe(true);
+      expect(pastSentBack.penaltyCents).toBe(75);
     });
   });
 });

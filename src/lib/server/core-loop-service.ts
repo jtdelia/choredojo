@@ -44,6 +44,7 @@ import {
   type UpdateChorePatch
 } from './store';
 import type { ChorePrefillHabitView } from './habits-service';
+import { safeErrorCode } from './http-errors';
 import type {
   FamilyServiceErrorCode,
   FamilyServiceStore,
@@ -1085,7 +1086,15 @@ export function createCoreLoopMethods(ctx: CoreLoopRuntimeContext): CoreLoopServ
       }
 
       if (ctx.onChoreChecked) {
-        await ctx.onChoreChecked({ kid, completion, family, now });
+        try {
+          await ctx.onChoreChecked({ kid, completion, family, now });
+        } catch (error) {
+          console.error('Post-commit chore check badge evaluation failed', {
+            kidId: kid.id,
+            completionId: completion.id,
+            code: safeErrorCode(error)
+          });
+        }
       }
 
       return completion;
@@ -1134,7 +1143,15 @@ export function createCoreLoopMethods(ctx: CoreLoopRuntimeContext): CoreLoopServ
       }
 
       if (ctx.onKidEarnedMoney) {
-        await ctx.onKidEarnedMoney({ kid: result.member, kidId: result.member.id, now });
+        try {
+          await ctx.onKidEarnedMoney({ kid: result.member, kidId: result.member.id, now });
+        } catch (error) {
+          console.error('Post-commit completion approval badge evaluation failed', {
+            kidId: result.member.id,
+            completionId: result.completion.id,
+            code: safeErrorCode(error)
+          });
+        }
       }
 
       return {
@@ -1284,7 +1301,14 @@ export function createCoreLoopMethods(ctx: CoreLoopRuntimeContext): CoreLoopServ
 
       if (ctx.onKidEarnedMoney) {
         for (const member of approvedKids.values()) {
-          await ctx.onKidEarnedMoney({ kid: member, kidId: member.id, now });
+          try {
+            await ctx.onKidEarnedMoney({ kid: member, kidId: member.id, now });
+          } catch (error) {
+            console.error('Post-commit approve-all badge evaluation failed', {
+              kidId: member.id,
+              code: safeErrorCode(error)
+            });
+          }
         }
       }
 
@@ -1387,7 +1411,15 @@ export function createCoreLoopMethods(ctx: CoreLoopRuntimeContext): CoreLoopServ
       }
 
       if (ctx.onKidEarnedMoney) {
-        await ctx.onKidEarnedMoney({ kid: result.member, kidId: result.member.id, now });
+        try {
+          await ctx.onKidEarnedMoney({ kid: result.member, kidId: result.member.id, now });
+        } catch (error) {
+          console.error('Post-commit request approval badge evaluation failed', {
+            kidId: result.member.id,
+            requestId: result.request.id,
+            code: safeErrorCode(error)
+          });
+        }
       }
 
       return {

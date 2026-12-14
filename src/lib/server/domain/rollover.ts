@@ -186,6 +186,43 @@ export function computeUnprocessedEndedDays(input: UnprocessedEndedDaysInput): L
   return endedDays;
 }
 
+export interface DayRecordTotals {
+  due: number;
+  done: number;
+  perfect: boolean;
+  missedCents: number;
+}
+
+export function recomputeDayRecordTotals(items: readonly DayRecordItem[]): DayRecordTotals {
+  let due = 0;
+  let done = 0;
+  let missedCents = 0;
+  for (const item of items) {
+    switch (item.outcome) {
+      case 'done':
+        due += 1;
+        done += 1;
+        break;
+      case 'missed':
+        due += 1;
+        if (item.source === 'chore' && item.rewardCents !== undefined) {
+          missedCents += item.rewardCents;
+        }
+        break;
+      case 'taken_by_sibling':
+        break;
+      default:
+        assertNever(item.outcome);
+    }
+  }
+  return {
+    due,
+    done,
+    perfect: due > 0 && done === due,
+    missedCents
+  };
+}
+
 export function computeKidDayRecord(input: ComputeKidDayRecordInput): DayRecord {
   const validDate = parseLocalDay(input.date);
   const kidId = requireNonEmptyId(input.kid.id, 'kidId');
@@ -198,9 +235,6 @@ export function computeKidDayRecord(input: ComputeKidDayRecordInput): DayRecord 
   }
 
   const choreItems: DayRecordItem[] = [];
-  let due = 0;
-  let done = 0;
-  let missedCents = 0;
 
   const sortedChores = [...input.chores].sort(
     (a, b) => a.name.localeCompare(b.name, 'en-US') || a.id.localeCompare(b.id)
@@ -228,14 +262,10 @@ export function computeKidDayRecord(input: ComputeKidDayRecordInput): DayRecord 
       case 'approved':
         outcome = 'done';
         rewardCents = state.rewardCents;
-        due += 1;
-        done += 1;
         break;
       case 'due':
       case 'sent_back':
         outcome = 'missed';
-        due += 1;
-        missedCents += chore.rewardCents;
         break;
       case 'taken_by_sibling':
         outcome = 'taken_by_sibling';
@@ -278,10 +308,6 @@ export function computeKidDayRecord(input: ComputeKidDayRecordInput): DayRecord 
       continue;
     }
     const isChecked = checkedHabitIds.has(habit.id);
-    due += 1;
-    if (isChecked) {
-      done += 1;
-    }
     habitItems.push({
       source: 'habit',
       id: habit.id,
@@ -290,15 +316,15 @@ export function computeKidDayRecord(input: ComputeKidDayRecordInput): DayRecord 
     });
   }
 
+  const items = [...choreItems, ...habitItems];
+  const totals = recomputeDayRecordTotals(items);
+
   return {
     id: makeDayRecordId(kidId, validDate),
     kidId,
     date: validDate,
-    items: [...choreItems, ...habitItems],
-    due,
-    done,
-    perfect: due > 0 && done === due,
-    missedCents
+    items,
+    ...totals
   };
 }
 
@@ -332,35 +358,10 @@ export function recomputeDayRecordAfterChoreMissed(
     return null;
   }
 
-  let due = 0;
-  let done = 0;
-  let missedCents = 0;
-  for (const item of nextItems) {
-    switch (item.outcome) {
-      case 'done':
-        due += 1;
-        done += 1;
-        break;
-      case 'missed':
-        due += 1;
-        if (item.source === 'chore' && item.rewardCents !== undefined) {
-          missedCents += item.rewardCents;
-        }
-        break;
-      case 'taken_by_sibling':
-        break;
-      default:
-        assertNever(item.outcome);
-    }
-  }
-
   return {
     ...record,
     items: nextItems,
-    due,
-    done,
-    perfect: due > 0 && done === due,
-    missedCents
+    ...recomputeDayRecordTotals(nextItems)
   };
 }
 

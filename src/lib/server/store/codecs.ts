@@ -499,6 +499,13 @@ export function parseCompletionRecord(id: string, data: Record<string, unknown>)
     rewardCents,
     submittedAt: typeof data.submittedAt === 'string' ? data.submittedAt : ''
   };
+  if (
+    typeof data.penaltyCents === 'number' &&
+    Number.isSafeInteger(data.penaltyCents) &&
+    data.penaltyCents > 0
+  ) {
+    record.penaltyCents = data.penaltyCents;
+  }
   if (typeof data.decidedAt === 'string' && data.decidedAt !== '') {
     record.decidedAt = data.decidedAt;
   }
@@ -524,6 +531,9 @@ export function serializeCompletionRecord(record: CompletionRecord): Record<stri
     rewardCents: record.rewardCents,
     submittedAt: record.submittedAt
   };
+  if (record.penaltyCents !== undefined && record.penaltyCents > 0) {
+    doc.penaltyCents = record.penaltyCents;
+  }
   if (record.decidedAt !== undefined) {
     doc.decidedAt = record.decidedAt;
   }

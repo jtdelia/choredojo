@@ -10,26 +10,27 @@
   import type { LayoutData } from './$types';
   import type { Component, Snippet } from 'svelte';
 
-  type PinEntrySheetModule = typeof import('$lib/components/PinEntrySheet.svelte');
-  type ProfileSwitcherSheetModule = typeof import('$lib/components/ProfileSwitcherSheet.svelte');
-
-  // Lazy-loaded modal sheets so Kid Home initial JS stays strictly under the 100 KB budget.
-  const loadPinEntrySheet = (): Promise<PinEntrySheetModule> =>
-    import('$lib/components/PinEntrySheet.svelte');
-  const loadProfileSwitcherSheet = (): Promise<ProfileSwitcherSheetModule> =>
-    import('$lib/components/ProfileSwitcherSheet.svelte');
-
-  let { data, children }: { data: LayoutData; children: Snippet } = $props();
-
-  let PinEntrySheetComponent = $state<Component<{
+  type PinEntrySheetProps = {
     open: boolean;
     profile: ClientProfile | null;
-  }> | null>(null);
-  let ProfileSwitcherSheetComponent = $state<Component<{
+  };
+  type ProfileSwitcherSheetProps = {
     open: boolean;
     session: NonNullable<LayoutData['session']>;
     profiles: LayoutData['profiles'];
-  }> | null>(null);
+  };
+
+  // Lazy-loaded modal sheets so Kid Home initial JS stays strictly under the 100 KB budget.
+  const loadPinEntrySheet = (): Promise<{ default: Component<PinEntrySheetProps> }> =>
+    import('$lib/components/PinEntrySheet.svelte');
+  const loadProfileSwitcherSheet = (): Promise<{
+    default: Component<ProfileSwitcherSheetProps>;
+  }> => import('$lib/components/ProfileSwitcherSheet.svelte');
+
+  let { data, children }: { data: LayoutData; children: Snippet } = $props();
+
+  let PinEntrySheetComponent = $state<Component<PinEntrySheetProps> | null>(null);
+  let ProfileSwitcherSheetComponent = $state<Component<ProfileSwitcherSheetProps> | null>(null);
 
   let switcherOpen = $state(false);
   let pinOpen = $state(false);

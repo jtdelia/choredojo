@@ -296,7 +296,10 @@ describe('scripts/deploy.sh --dry-run', () => {
     expect(res.stdout).toContain(
       '--set-env-vars=^|^NODE_ENV=production|GOOGLE_CLOUD_PROJECT=my-family-dojo|PARENT_EMAILS=parent1@example.com,parent2@example.com|TZ_DEFAULT=America/Los_Angeles|PUBLIC_FIREBASE_API_KEY=<firebase-api-key>|PUBLIC_FIREBASE_AUTH_DOMAIN=my-family-dojo.firebaseapp.com|PUBLIC_FIREBASE_PROJECT_ID=my-family-dojo|PUBLIC_FIREBASE_APP_ID=<firebase-app-id>|SCHEDULER_SERVICE_ACCOUNT_EMAIL=choredojo-scheduler@my-family-dojo.iam.gserviceaccount.com'
     );
-    expect(res.stdout).not.toContain('TICK_AUDIENCE=');
+    expect(res.stdout).toContain(
+      'gcloud run services update choredojo --project=my-family-dojo --region=us-west1'
+    );
+    expect(res.stdout).toContain('TICK_AUDIENCE=https://<cloud-run-hostname>/internal/tick');
   });
 
   it('passes optional TICK_AUDIENCE to both Cloud Run and the hourly tick job when configured', () => {
@@ -311,6 +314,7 @@ describe('scripts/deploy.sh --dry-run', () => {
     expect(res.stdout).toContain(
       'SCHEDULER_SERVICE_ACCOUNT_EMAIL=choredojo-scheduler@my-family-dojo.iam.gserviceaccount.com|TICK_AUDIENCE=https://chores.example.com/internal/tick'
     );
+    expect(res.stdout).not.toContain('gcloud run services update choredojo');
     expect(res.stdout).toContain('--oidc-token-audience=https://chores.example.com/internal/tick');
   });
 
@@ -1265,6 +1269,9 @@ describe('scripts/deploy.sh live execution with mocked CLIs', () => {
       'projects add-iam-policy-binding my-family-dojo --member=serviceAccount:choredojo-scheduler@my-family-dojo.iam.gserviceaccount.com --role=roles/datastore.importExportAdmin --condition=None --quiet'
     );
 
+    expect(fresh.gcloudLog).toContain(
+      'run services update choredojo --project=my-family-dojo --region=us-west1 --update-env-vars=^|^TICK_AUDIENCE=https://choredojo-fresh.a.run.app/internal/tick --quiet'
+    );
     expect(fresh.gcloudLog).toContain(
       'scheduler jobs create http choredojo-tick --location=us-west1 --project=my-family-dojo --schedule=0 * * * * --time-zone=America/Los_Angeles --uri=https://choredojo-fresh.a.run.app/internal/tick --http-method=POST --oidc-service-account-email=choredojo-scheduler@my-family-dojo.iam.gserviceaccount.com --oidc-token-audience=https://choredojo-fresh.a.run.app/internal/tick --attempt-deadline=60s --max-retry-attempts=3 --description=Hourly ChoreDojo day rollover tick --quiet'
     );

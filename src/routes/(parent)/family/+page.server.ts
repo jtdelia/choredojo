@@ -56,6 +56,16 @@ function readStringField(formData: FormData, key: string): string {
   return typeof value === 'string' ? value : '';
 }
 
+function readOptionalIdempotencyKey(formData: FormData, ...keys: string[]): string | undefined {
+  for (const key of keys) {
+    const trimmed = readStringField(formData, key).trim();
+    if (trimmed.length > 0) {
+      return trimmed;
+    }
+  }
+  return undefined;
+}
+
 function handleActionError(
   action: FamilyActionName,
   err: unknown,
@@ -426,12 +436,14 @@ export const actions: Actions = {
       });
     }
     const note = readStringField(formData, 'note').trim();
+    const operationId = readOptionalIdempotencyKey(formData, 'operationId');
 
     const familyService = locals.familyService ?? getFamilyService();
     try {
       const result = await familyService.releaseVaultToSpendable(locals.session, kidId, {
         amountCents: parsedAmount.cents,
-        note: note.length > 0 ? note : undefined
+        note: note.length > 0 ? note : undefined,
+        operationId
       });
       return {
         action: 'releaseVault' as const,
@@ -476,12 +488,14 @@ export const actions: Actions = {
       });
     }
     const note = readStringField(formData, 'note').trim();
+    const operationId = readOptionalIdempotencyKey(formData, 'operationId');
 
     const familyService = locals.familyService ?? getFamilyService();
     try {
       const result = await familyService.payoutVault(locals.session, kidId, {
         amountCents: parsedAmount.cents,
-        note: note.length > 0 ? note : undefined
+        note: note.length > 0 ? note : undefined,
+        operationId
       });
       return {
         action: 'payoutVault' as const,
@@ -546,13 +560,15 @@ export const actions: Actions = {
         memberId: kidId
       });
     }
+    const operationId = readOptionalIdempotencyKey(formData, 'operationId');
 
     const familyService = locals.familyService ?? getFamilyService();
     try {
       const result = await familyService.applyManualAdjustment(locals.session, kidId, {
         direction: directionRaw,
         amountCents: parsedAmount.cents,
-        note
+        note,
+        operationId
       });
       const verb = directionRaw === 'credit' ? 'Credited' : 'Debited';
       return {
@@ -649,6 +665,7 @@ export const actions: Actions = {
       });
     }
     const note = readStringField(formData, 'note').trim();
+    const transferId = readOptionalIdempotencyKey(formData, 'operationId', 'transferId');
 
     const familyService = locals.familyService ?? getFamilyService();
     try {
@@ -656,7 +673,8 @@ export const actions: Actions = {
         sourceGoalId,
         targetGoalId,
         amountCents: parsedAmount.cents,
-        note: note.length > 0 ? note : undefined
+        note: note.length > 0 ? note : undefined,
+        transferId
       });
       return {
         action: 'moveGoalToGoal' as const,
@@ -701,13 +719,15 @@ export const actions: Actions = {
       });
     }
     const note = readStringField(formData, 'note').trim();
+    const transferId = readOptionalIdempotencyKey(formData, 'operationId', 'transferId');
 
     const familyService = locals.familyService ?? getFamilyService();
     try {
       const result = await familyService.moveGoalMoneyToVault(locals.session, {
         goalId,
         amountCents: parsedAmount.cents,
-        note: note.length > 0 ? note : undefined
+        note: note.length > 0 ? note : undefined,
+        transferId
       });
       return {
         action: 'moveGoalToVault' as const,
@@ -743,13 +763,15 @@ export const actions: Actions = {
     const archiveAfterRaw = readStringField(formData, 'archiveAfter').trim();
     const archiveAfter = archiveAfterRaw === 'true' || archiveAfterRaw === 'on';
     const note = readStringField(formData, 'note').trim();
+    const payoutId = readOptionalIdempotencyKey(formData, 'operationId', 'payoutId');
 
     const familyService = locals.familyService ?? getFamilyService();
     try {
       const result = await familyService.payoutGoal(locals.session, {
         goalId,
         archiveAfter,
-        note: note.length > 0 ? note : undefined
+        note: note.length > 0 ? note : undefined,
+        payoutId
       });
       return {
         action: 'payoutGoal' as const,

@@ -24,7 +24,7 @@ import type {
   MemberView,
   SessionContext
 } from './family-service';
-import type { FamilyStore, HabitCheckRecord, HabitRecord, MemberRecord } from './store';
+import type { DayRecord, FamilyStore, HabitCheckRecord, HabitRecord, MemberRecord } from './store';
 
 export interface CreateFamilyHabitInput {
   name: string;
@@ -252,18 +252,30 @@ function buildWeekRowsForKid(
   kidId: string,
   assignedHabits: readonly Pick<HabitRecord, 'id' | 'name' | 'icon'>[],
   weekDays: readonly ParentHabitWeekDayView[],
-  checkedKeys: ReadonlySet<string>
+  checkedKeys: ReadonlySet<string>,
+  frozenDayByDate?: ReadonlyMap<LocalDay, DayRecord>
 ): ParentHabitWeekRowView[] {
   return assignedHabits.map((habit) => ({
     habitId: habit.id,
     name: habit.name,
     icon: habit.icon,
-    cells: weekDays.map((day) => ({
-      date: day.date,
-      status: day.status,
-      editable: day.editable,
-      checked: checkedKeys.has(`${kidId}:${habit.id}:${day.date}`)
-    }))
+    cells: weekDays.map((day) => {
+      let editable = day.editable;
+      if (editable && day.status === 'past' && frozenDayByDate) {
+        const frozenDay = frozenDayByDate.get(day.date);
+        if (frozenDay !== undefined) {
+          editable = frozenDay.items.some(
+            (item) => item.source === 'habit' && item.id === habit.id
+          );
+        }
+      }
+      return {
+        date: day.date,
+        status: day.status,
+        editable,
+        checked: checkedKeys.has(`${kidId}:${habit.id}:${day.date}`)
+      };
+    })
   }));
 }
 
@@ -357,6 +369,27 @@ export function createHabitsMethods(ctx: HabitsRuntimeContext): HabitsServiceMet
       }));
       const poolById = new Map<string, ParentHabitItemView>(pool.map((habit) => [habit.id, habit]));
 
+      const hasPastWeekDays = weekDays.some((day) => day.status === 'past');
+      const listDayRecordsForKid =
+        hasPastWeekDays && typeof ctx.store.listDayRecordsForKid === 'function'
+          ? ctx.store.listDayRecordsForKid.bind(ctx.store)
+          : null;
+      const frozenDaysByKid = new Map<string, Map<LocalDay, DayRecord>>();
+      if (listDayRecordsForKid && activeKids.length > 0) {
+        const perKidDays = await Promise.all(
+          activeKids.map((kid) =>
+            listDayRecordsForKid(kid.id, { startDate: weekStart, endDate: weekEnd })
+          )
+        );
+        for (let i = 0; i < activeKids.length; i += 1) {
+          const dayMap = new Map<LocalDay, DayRecord>();
+          for (const rec of perKidDays[i]) {
+            dayMap.set(rec.date, rec);
+          }
+          frozenDaysByKid.set(activeKids[i].id, dayMap);
+        }
+      }
+
       const kidHabits: ParentKidHabitsView[] = activeKids.map((kid) => {
         const resolvedHabits: ParentHabitItemView[] = [];
         const resolvedIds: string[] = [];
@@ -371,7 +404,13 @@ export function createHabitsMethods(ctx: HabitsRuntimeContext): HabitsServiceMet
           kid: toKidSummary(kid),
           habitIds: resolvedIds,
           habits: resolvedHabits,
-          weekRows: buildWeekRowsForKid(kid.id, resolvedHabits, weekDays, checkedKeys),
+          weekRows: buildWeekRowsForKid(
+            kid.id,
+            resolvedHabits,
+            weekDays,
+            checkedKeys,
+            frozenDaysByKid.get(kid.id)
+          ),
           count: resolvedIds.length,
           maxHabits: MAX_HABITS_PER_KID
         };
@@ -414,11 +453,19 @@ export function createHabitsMethods(ctx: HabitsRuntimeContext): HabitsServiceMet
       const getMember = ctx.requireStoreMethod('getMember');
       const listHabits = ctx.requireStoreMethod('listHabits');
       const listHabitChecksForKidInRange = ctx.requireStoreMethod('listHabitChecksForKidInRange');
+      const hasPastWeekDays = weekDays.some((day) => day.status === 'past');
+      const listDayRecordsForKid =
+        hasPastWeekDays && typeof ctx.store.listDayRecordsForKid === 'function'
+          ? ctx.store.listDayRecordsForKid.bind(ctx.store)
+          : null;
 
-      const [member, allHabits, weekChecks] = await Promise.all([
+      const [member, allHabits, weekChecks, weekDayRecords] = await Promise.all([
         getMember(validKidId),
         listHabits({ includeArchived: false }),
-        listHabitChecksForKidInRange(validKidId, weekStart, weekEnd)
+        listHabitChecksForKidInRange(validKidId, weekStart, weekEnd),
+        listDayRecordsForKid
+          ? listDayRecordsForKid(validKidId, { startDate: weekStart, endDate: weekEnd })
+          : Promise.resolve<DayRecord[]>([])
       ]);
 
       if (!member) {
@@ -440,6 +487,9 @@ export function createHabitsMethods(ctx: HabitsRuntimeContext): HabitsServiceMet
         }
       }
 
+      const frozenDayByDate = new Map<LocalDay, DayRecord>(
+        weekDayRecords.map((rec) => [rec.date, rec])
+      );
       const checkedKeys = buildCheckedKeySet(weekChecks);
       return {
         today,
@@ -447,7 +497,7 @@ export function createHabitsMethods(ctx: HabitsRuntimeContext): HabitsServiceMet
         weekEnd,
         weekDays,
         kid: toKidSummary(member),
-        rows: buildWeekRowsForKid(member.id, assignedHabits, weekDays, checkedKeys)
+        rows: buildWeekRowsForKid(member.id, assignedHabits, weekDays, checkedKeys, frozenDayByDate)
       };
     },
 
@@ -597,6 +647,20 @@ export function createHabitsMethods(ctx: HabitsRuntimeContext): HabitsServiceMet
         throw ctx.createError('validation_error', 'Future days cannot be checked.');
       }
 
+      const isPastDay = classification.status === 'past';
+      if (isPastDay && typeof ctx.store.getDayRecord === 'function') {
+        const frozenDay = await ctx.store.getDayRecord(validKidId, validDate);
+        if (
+          frozenDay !== null &&
+          !frozenDay.items.some((item) => item.source === 'habit' && item.id === validHabitId)
+        ) {
+          throw ctx.createError(
+            'conflict',
+            'This habit was not assigned on that day and cannot be changed retroactively.'
+          );
+        }
+      }
+
       const setHabitCheck = ctx.requireStoreMethod('setHabitCheck');
       let result;
       try {
@@ -612,7 +676,6 @@ export function createHabitsMethods(ctx: HabitsRuntimeContext): HabitsServiceMet
         throw mapStoreError(error, ctx.createError);
       }
 
-      const isPastDay = classification.status === 'past';
       if (result.changed && isPastDay && ctx.onPastHabitCheckChanged) {
         await ctx.onPastHabitCheckChanged({
           kidId: result.kidId,

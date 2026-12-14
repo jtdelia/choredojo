@@ -172,27 +172,50 @@ describe('POST /api/kid/wallet/goals (integration)', () => {
       balanceCents: 0
     });
 
-    // Deposit $6.00 into $4.00 goal (with $5.00 Available) -> capped at $4.00 (400c)
+    // Partial deposit ($1.50 into $4.00 goal) + retry with same depositId -> 409 conflict without double-charging
+    const partialDep = await callGoalsApi(service, rileySession, {
+      action: 'depositToGoal',
+      goalId: goal.id,
+      amountCents: 150,
+      depositId: 'api-dep-partial'
+    });
+    expect(partialDep.status).toBe(200);
+    expect(partialDep.payload).toMatchObject({
+      ok: true,
+      depositedCents: 150,
+      spendableCents: 350,
+      availableAfterCents: 350
+    });
+
+    const dupPartial = await callGoalsApi(service, rileySession, {
+      action: 'depositToGoal',
+      goalId: goal.id,
+      amountCents: 150,
+      depositId: 'api-dep-partial'
+    });
+    expect(dupPartial.status).toBe(409);
+
+    // Deposit remaining $6.00 into $4.00 goal ($2.50 left, $3.50 Available) -> capped at $2.50 (250c)
     const depRes = await callGoalsApi(service, rileySession, {
       action: 'depositToGoal',
       goalId: goal.id,
       amountCents: 600,
-      depositId: 'api-dep-1'
+      operationId: 'api-dep-1'
     });
     expect(depRes.status).toBe(200);
     expect(depRes.payload).toMatchObject({
       ok: true,
-      depositedCents: 400,
+      depositedCents: 250,
       spendableCents: 100,
       availableAfterCents: 100
     });
 
-    // Duplicate depositId -> 409 conflict
+    // Duplicate operationId -> 409 conflict
     const dupRes = await callGoalsApi(service, rileySession, {
       action: 'depositToGoal',
       goalId: goal.id,
       amountCents: 100,
-      depositId: 'api-dep-1'
+      operationId: 'api-dep-1'
     });
     expect(dupRes.status).toBe(409);
 

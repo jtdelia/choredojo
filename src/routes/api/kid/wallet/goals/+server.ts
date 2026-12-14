@@ -97,7 +97,13 @@ function parseCommand(
           error: 'Deposit amount must be a whole number of cents.'
         };
       }
-      const depositId = typeof record.depositId === 'string' ? record.depositId.trim() : undefined;
+      const rawDepositId =
+        typeof record.depositId === 'string'
+          ? record.depositId
+          : typeof record.operationId === 'string'
+            ? record.operationId
+            : undefined;
+      const depositId = rawDepositId !== undefined ? rawDepositId.trim() : undefined;
       return {
         ok: true,
         command: { action: 'depositToGoal', goalId, amountCents, depositId }

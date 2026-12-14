@@ -7,6 +7,7 @@ import {
   isRevisionPollRequest,
   isSameOriginApiMutation,
   isSecureRequest,
+  normalizePathname,
   serializeClearSessionCookie,
   serializeSessionCookie,
   SESSION_COOKIE_NAME,
@@ -126,9 +127,8 @@ export const handle: Handle = async ({ event, resolve }) => {
   }
   event.locals.session = session;
 
-  // Keep /api/rev and authenticated API routes to a single Firestore read in the route handler.
+  // Keep /api/rev to a single Firestore read in the route handler; run midnight catch-up on other authenticated API routes.
   if (category === 'authenticated_api') {
-    event.locals.familyStatus = null;
     const decision = evaluateRouteAccess({
       pathname: event.url.pathname,
       method: event.request.method,
@@ -136,8 +136,16 @@ export const handle: Handle = async ({ event, resolve }) => {
       setupNeeded: false
     });
     if (decision.action !== 'allow') {
+      event.locals.familyStatus = null;
       return respondForGuardDecision(decision, earlyCookieHeader);
     }
+    if (isRevPoll || normalizePathname(event.url.pathname) === '/api/rev') {
+      event.locals.familyStatus = null;
+      return resolve(event);
+    }
+    event.locals.familyStatus = familyService.getFamilyStatusWithCatchUp
+      ? await familyService.getFamilyStatusWithCatchUp()
+      : await familyService.getFamilyStatus();
     return resolve(event);
   }
 

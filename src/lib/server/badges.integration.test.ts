@@ -1,4 +1,4 @@
-import { afterAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createGoogleIdTokenVerifier } from '$lib/server/auth';
 import {
   addLocalDays,
@@ -568,5 +568,76 @@ describe('Phase 5 Badges and Badge Celebrations (emulator integration)', () => {
     const reconciliation = await service.reconcileFamilyLedgers();
     expect(reconciliation.ok).toBe(true);
     expect((await store.listDayRecordsForKid(riley.id)).length).toBe(30);
+  });
+
+  it('treats transient post-commit badge evaluation failures as non-fatal so committed money operations still succeed', async () => {
+    // Thursday 2026-06-18 07:30 PDT (14:30 UTC -> triggers early_bird on checkChore)
+    const { store, clock, service, parentSession, riley, rileySession } = await seedFamily({
+      initialIso: '2026-06-18T14:30:00.000Z'
+    });
+
+    const awardSpy = vi
+      .spyOn(store, 'awardKidBadges')
+      .mockRejectedValue(new Error('Transient badge store outage'));
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    try {
+      const chore = await service.createChore(parentSession, {
+        name: 'Feed dog',
+        icon: 'pet',
+        rewardCents: 150,
+        mode: 'each',
+        kidIds: [riley.id],
+        repeat: 'daily'
+      });
+
+      // checkChore (early_bird) succeeds despite badge store outage
+      const comp = await service.checkChore(rileySession, chore.id);
+      expect(comp.status).toBe('pending');
+
+      // approveCompletion (first_dollar) succeeds despite badge store outage
+      const approved = await service.approveCompletion(parentSession, comp.id);
+      expect(approved.member.spendableCents).toBe(150);
+
+      // approveDidRequest (first_dollar) succeeds despite badge store outage
+      const didReq = await service.createRequest(rileySession, {
+        kind: 'did',
+        name: 'Cleaned patio',
+        icon: 'broom',
+        amountCents: 1200
+      });
+      const approvedReq = await service.approveDidRequest(parentSession, didReq.id);
+      expect(approvedReq.member.spendableCents).toBe(1350);
+
+      // depositToKidGoal (super_saver) and moveGoalMoneyToGoal (super_saver) succeed despite outage
+      const g1 = await service.createKidGoal(rileySession, { name: 'Bike', targetCents: 1500 });
+      const g2 = await service.createKidGoal(rileySession, { name: 'Helmet', targetCents: 1500 });
+      const deposited = await service.depositToKidGoal(rileySession, {
+        goalId: g1.id,
+        amountCents: 1000,
+        depositId: 'dep-nonfatal-1'
+      });
+      expect(deposited.depositedCents).toBe(1000);
+      const moved = await service.moveGoalMoneyToGoal(parentSession, {
+        sourceGoalId: g1.id,
+        targetGoalId: g2.id,
+        amountCents: 200,
+        transferId: 'xfer-nonfatal-1'
+      });
+      expect(moved.targetGoal.balanceCents).toBe(200);
+
+      // rolloverToNow paying Friday Allowance (first_dollar) succeeds despite outage
+      await service.updateKidAllowance(parentSession, riley.id, { cents: 500, payday: 5 });
+      clock.set('2026-06-19T14:30:00.000Z');
+      const rollover = await service.rolloverToNow();
+      expect(rollover.totalAllowancesPaidCount).toBe(1);
+      expect((await store.getMember(riley.id))?.spendableCents).toBe(850); // 1350 - 1000 + 500
+
+      expect(awardSpy).toHaveBeenCalled();
+      expect((await service.reconcileFamilyLedgers()).ok).toBe(true);
+    } finally {
+      awardSpy.mockRestore();
+      errorSpy.mockRestore();
+    }
   });
 });

@@ -261,37 +261,42 @@ describe('domain/progression', () => {
       expect(updated?.items[2].outcome).toBe('missed');
     });
 
-    it('adds a checked habit not yet present in the frozen day record and ignores unchecking an absent habit', () => {
-      const record = makeDay('2026-06-15', {
+    it('does not insert a habit absent from the frozen day record and cannot manufacture a Perfect day on a nothing-due day', () => {
+      const nothingDueDay = makeDay('2026-06-15', {
+        due: 0,
+        done: 0,
+        items: []
+      });
+
+      expect(
+        recomputeDayRecordAfterHabitToggle(nothingDueDay, {
+          habitId: 'h-new',
+          habitName: 'Read',
+          checked: true
+        })
+      ).toBeNull();
+
+      const choreOnlyDay = makeDay('2026-06-16', {
         due: 1,
         done: 1,
         items: [{ source: 'chore', id: 'c1', name: 'Dishes', outcome: 'done', rewardCents: 100 }]
       });
 
       expect(
-        recomputeDayRecordAfterHabitToggle(record, {
+        recomputeDayRecordAfterHabitToggle(choreOnlyDay, {
           habitId: 'h-new',
           habitName: 'Read',
           checked: false
         })
       ).toBeNull();
 
-      const added = recomputeDayRecordAfterHabitToggle(record, {
-        habitId: 'h-new',
-        habitName: 'Read',
-        checked: true
-      });
-      expect(added).toMatchObject({
-        due: 2,
-        done: 2,
-        perfect: true
-      });
-      expect(added?.items).toContainEqual({
-        source: 'habit',
-        id: 'h-new',
-        name: 'Read',
-        outcome: 'done'
-      });
+      expect(
+        recomputeDayRecordAfterHabitToggle(choreOnlyDay, {
+          habitId: 'h-new',
+          habitName: 'Read',
+          checked: true
+        })
+      ).toBeNull();
     });
   });
 

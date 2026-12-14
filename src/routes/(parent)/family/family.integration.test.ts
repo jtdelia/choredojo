@@ -1168,4 +1168,184 @@ describe('/family server load and actions (integration)', () => {
 
     expect((await service.reconcileFamilyLedgers()).ok).toBe(true);
   });
+
+  it('enforces idempotent operationId on applyAdjustment, releaseVault, payoutVault, moveGoalToGoal, moveGoalToVault, and payoutGoal', async () => {
+    const { service } = createHarness();
+    const { setup } = await seedFamily(service);
+    const kidId = setup.kids[0].id;
+
+    // Seed $10.00 spendable and $6.00 Vault with matching ledger entries
+    const db = getTestFirestore();
+    await db.runTransaction(async (tx) => {
+      const memberRef = db.collection(COLLECTIONS.members).doc(kidId);
+      tx.update(memberRef, { spendableCents: 1000, vaultCents: 600 });
+      tx.create(db.collection(COLLECTIONS.ledger).doc(`seed_idemp_spend_${kidId}`), {
+        kidId,
+        place: 'spendable',
+        amountCents: 1000,
+        kind: 'parent_adjustment',
+        note: 'Seed spendable',
+        by: setup.parent.id,
+        at: '2026-06-15T17:00:00.000Z'
+      });
+      tx.create(db.collection(COLLECTIONS.ledger).doc(`seed_idemp_vault_${kidId}`), {
+        kidId,
+        place: 'vault',
+        amountCents: 600,
+        kind: 'vault_deposit',
+        note: 'Seed Vault',
+        by: setup.parent.id,
+        at: '2026-06-15T17:00:00.000Z'
+      });
+    });
+
+    // 1. applyAdjustment retry with same operationId -> second attempt returns 409 and does not double-credit
+    const adjFields = {
+      kidId,
+      direction: 'credit',
+      amount: '2.50',
+      note: 'Bonus',
+      operationId: 'op-adj-1'
+    };
+    const adj1 = await actions.applyAdjustment(
+      makeActionEvent({ service, session: setup.session, fields: adjFields }).event
+    );
+    expect(isActionFailure(adj1)).toBe(false);
+    const adj2 = await actions.applyAdjustment(
+      makeActionEvent({ service, session: setup.session, fields: adjFields }).event
+    );
+    expect(isActionFailure(adj2)).toBe(true);
+    if (isActionFailure(adj2)) {
+      expect(adj2.status).toBe(409);
+    }
+
+    // 2. releaseVault retry with same operationId -> second attempt returns 409 and does not double-release
+    const releaseFields = {
+      kidId,
+      amount: '2.00',
+      note: 'Trip',
+      operationId: 'op-rel-1'
+    };
+    const rel1 = await actions.releaseVault(
+      makeActionEvent({ service, session: setup.session, fields: releaseFields }).event
+    );
+    expect(isActionFailure(rel1)).toBe(false);
+    const rel2 = await actions.releaseVault(
+      makeActionEvent({ service, session: setup.session, fields: releaseFields }).event
+    );
+    expect(isActionFailure(rel2)).toBe(true);
+    if (isActionFailure(rel2)) {
+      expect(rel2.status).toBe(409);
+    }
+
+    // 3. payoutVault retry with same operationId -> second attempt returns 409 and does not double-payout
+    const payoutVaultFields = {
+      kidId,
+      amount: '1.50',
+      note: 'Cash',
+      operationId: 'op-vp-1'
+    };
+    const vp1 = await actions.payoutVault(
+      makeActionEvent({ service, session: setup.session, fields: payoutVaultFields }).event
+    );
+    expect(isActionFailure(vp1)).toBe(false);
+    const vp2 = await actions.payoutVault(
+      makeActionEvent({ service, session: setup.session, fields: payoutVaultFields }).event
+    );
+    expect(isActionFailure(vp2)).toBe(true);
+    if (isActionFailure(vp2)) {
+      expect(vp2.status).toBe(409);
+    }
+
+    // Check balances: spendable = 1000 + 250 + 200 = 1450; vault = 600 - 200 - 150 = 250
+    let settings = await service.getFamilySettings(setup.session);
+    expect(settings.activeMembers.find((m) => m.id === kidId)).toMatchObject({
+      spendableCents: 1450,
+      vaultCents: 250
+    });
+
+    // Create two Goals and fund Goal 1 with $8.00
+    const link = await service.createDeviceLinkCode(setup.session, { lockedKidId: kidId });
+    const kidDevice = await service.redeemDeviceLinkCode(link.code);
+    const g1 = await service.createKidGoal(kidDevice.session, { name: 'Bike', targetCents: 1000 });
+    const g2 = await service.createKidGoal(kidDevice.session, { name: 'Books', targetCents: 1000 });
+    await service.depositToKidGoal(kidDevice.session, {
+      goalId: g1.id,
+      amountCents: 800,
+      depositId: 'dep-idemp-g1'
+    });
+
+    // 4. moveGoalToGoal retry with same operationId -> 409 and no double move
+    const moveGoalFields = {
+      sourceGoalId: g1.id,
+      targetGoalId: g2.id,
+      amount: '2.00',
+      operationId: 'op-mg-1'
+    };
+    expect(
+      isActionFailure(
+        await actions.moveGoalToGoal(
+          makeActionEvent({ service, session: setup.session, fields: moveGoalFields }).event
+        )
+      )
+    ).toBe(false);
+    const mg2 = await actions.moveGoalToGoal(
+      makeActionEvent({ service, session: setup.session, fields: moveGoalFields }).event
+    );
+    expect(isActionFailure(mg2)).toBe(true);
+    if (isActionFailure(mg2)) {
+      expect(mg2.status).toBe(409);
+    }
+
+    // 5. moveGoalToVault retry with same operationId -> 409 and no double move
+    const moveVaultFields = {
+      goalId: g1.id,
+      amount: '1.50',
+      operationId: 'op-mv-1'
+    };
+    expect(
+      isActionFailure(
+        await actions.moveGoalToVault(
+          makeActionEvent({ service, session: setup.session, fields: moveVaultFields }).event
+        )
+      )
+    ).toBe(false);
+    const mv2 = await actions.moveGoalToVault(
+      makeActionEvent({ service, session: setup.session, fields: moveVaultFields }).event
+    );
+    expect(isActionFailure(mv2)).toBe(true);
+    if (isActionFailure(mv2)) {
+      expect(mv2.status).toBe(409);
+    }
+
+    // 6. payoutGoal retry with same operationId -> 409
+    const payoutGoalFields = {
+      goalId: g2.id,
+      archiveAfter: 'false',
+      operationId: 'op-pg-1'
+    };
+    expect(
+      isActionFailure(
+        await actions.payoutGoal(
+          makeActionEvent({ service, session: setup.session, fields: payoutGoalFields }).event
+        )
+      )
+    ).toBe(false);
+    const pg2 = await actions.payoutGoal(
+      makeActionEvent({ service, session: setup.session, fields: payoutGoalFields }).event
+    );
+    expect(isActionFailure(pg2)).toBe(true);
+    if (isActionFailure(pg2)) {
+      expect(pg2.status).toBe(409);
+    }
+
+    settings = await service.getFamilySettings(setup.session);
+    expect(settings.activeMembers.find((m) => m.id === kidId)).toMatchObject({
+      spendableCents: 650, // 1450 - 800
+      vaultCents: 400 // 250 + 150
+    });
+    expect(settings.activeGoals.find((g) => g.id === g1.id)?.balanceCents).toBe(450); // 800 - 200 - 150
+    expect(settings.activeGoals.find((g) => g.id === g2.id)?.balanceCents).toBe(0);
+    expect((await service.reconcileFamilyLedgers()).ok).toBe(true);
+  });
 });

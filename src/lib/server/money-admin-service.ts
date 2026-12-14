@@ -86,6 +86,20 @@ function requireKidId(
   return trimmed;
 }
 
+function normalizeOptionalOperationId(
+  value: string | undefined,
+  createError: (code: FamilyServiceErrorCode, message: string) => Error
+): string | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+  const trimmed = typeof value === 'string' ? value.trim() : '';
+  if (trimmed.length === 0 || trimmed.includes('/')) {
+    throw createError('validation_error', 'Invalid operation idempotency key.');
+  }
+  return trimmed;
+}
+
 function mapMoneyAdminStoreError(
   error: unknown,
   createError: (code: FamilyServiceErrorCode, message: string) => Error
@@ -153,6 +167,7 @@ export function createMoneyAdminMethods(ctx: MoneyAdminRuntimeContext): MoneyAdm
         );
       }
 
+      const operationId = normalizeOptionalOperationId(input.operationId, ctx.createError);
       const releaseVaultToSpendable = ctx.requireStoreMethod('releaseVaultToSpendable');
       try {
         const result = await releaseVaultToSpendable({
@@ -161,7 +176,7 @@ export function createMoneyAdminMethods(ctx: MoneyAdminRuntimeContext): MoneyAdm
           note: validated.note,
           by: actor.id,
           at: now.toISOString(),
-          operationId: input.operationId
+          operationId
         });
         return {
           member: ctx.toMemberView(result.member, now),
@@ -195,6 +210,7 @@ export function createMoneyAdminMethods(ctx: MoneyAdminRuntimeContext): MoneyAdm
         );
       }
 
+      const operationId = normalizeOptionalOperationId(input.operationId, ctx.createError);
       const payoutVault = ctx.requireStoreMethod('payoutVault');
       try {
         const result = await payoutVault({
@@ -203,7 +219,7 @@ export function createMoneyAdminMethods(ctx: MoneyAdminRuntimeContext): MoneyAdm
           note: validated.note,
           by: actor.id,
           at: now.toISOString(),
-          operationId: input.operationId
+          operationId
         });
         return {
           member: ctx.toMemberView(result.member, now),
@@ -237,6 +253,7 @@ export function createMoneyAdminMethods(ctx: MoneyAdminRuntimeContext): MoneyAdm
         );
       }
 
+      const operationId = normalizeOptionalOperationId(input.operationId, ctx.createError);
       const applyManualAdjustment = ctx.requireStoreMethod('applyManualAdjustment');
       try {
         const result = await applyManualAdjustment({
@@ -246,7 +263,7 @@ export function createMoneyAdminMethods(ctx: MoneyAdminRuntimeContext): MoneyAdm
           note: validated.note,
           by: actor.id,
           at: now.toISOString(),
-          operationId: input.operationId
+          operationId
         });
         return {
           member: ctx.toMemberView(result.member, now),

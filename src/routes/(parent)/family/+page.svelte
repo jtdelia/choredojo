@@ -4,10 +4,12 @@
   import type { Pathname } from '$app/types';
   import { Button, Separator } from 'bits-ui';
   import { SvelteMap } from 'svelte/reactivity';
+  import AllowanceDialog from '$lib/components/family/AllowanceDialog.svelte';
   import DeleteArchivedKidDialog from '$lib/components/family/DeleteArchivedKidDialog.svelte';
   import {
     BELT_META,
     describeDeviceSession,
+    formatAllowanceSummary,
     formatPinStatus,
     formatTimestampInTimezone,
     type FamilyMemberView
@@ -24,6 +26,9 @@
 
   let deleteDialogOpen = $state(false);
   let deletingKid = $state<FamilyMemberView | null>(null);
+
+  let allowanceDialogOpen = $state(false);
+  let allowanceKid = $state<FamilyMemberView | null>(null);
 
   let bannerMessage = $state<string | null>(null);
   let bannerTone = $state<'success' | 'danger'>('success');
@@ -126,6 +131,11 @@
     deleteDialogOpen = true;
   }
 
+  function openEditAllowance(kid: FamilyMemberView): void {
+    allowanceKid = kid;
+    allowanceDialogOpen = true;
+  }
+
   function showSuccessBanner(message: string): void {
     bannerTone = 'success';
     bannerMessage = message;
@@ -206,7 +216,7 @@
       <div>
         <h2 id="family-members-heading" class="text-lg font-bold text-ink">Members</h2>
         <p class="mt-0.5 text-sm text-ink-secondary">
-          Edit profiles, reset locked PINs, or add and archive kids.
+          Edit profiles, configure weekly allowances, reset locked PINs, or add and archive kids.
         </p>
       </div>
 
@@ -247,11 +257,28 @@
                 <p class="truncate text-xs text-ink-muted">{member.email}</p>
               {/if}
 
-              <p
-                class={`inline-flex max-w-full rounded-lg px-2.5 py-1 text-xs font-medium ${badgeClassForTone(pinStatus.tone)}`}
-              >
-                {pinStatus.label}
-              </p>
+              <div class="flex flex-wrap items-center gap-1.5">
+                <p
+                  class={`inline-flex max-w-full rounded-lg px-2.5 py-1 text-xs font-medium ${badgeClassForTone(pinStatus.tone)}`}
+                >
+                  {pinStatus.label}
+                </p>
+
+                {#if member.role === 'kid'}
+                  {@const allowanceLabel = formatAllowanceSummary(member.allowance)}
+                  <p
+                    data-testid={`member-allowance-${member.id}`}
+                    class={`inline-flex max-w-full items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium tabular-nums ${
+                      member.allowance.cents > 0 && member.allowance.payday !== undefined
+                        ? 'bg-accent-soft text-accent-strong'
+                        : 'bg-surface-subtle text-ink-secondary'
+                    }`}
+                  >
+                    <span>Allowance:</span>
+                    <span class="font-semibold">{allowanceLabel}</span>
+                  </p>
+                {/if}
+              </div>
             </div>
           </div>
 
@@ -302,6 +329,15 @@
                   </span>
                 </button>
               </form>
+
+              <button
+                type="button"
+                onclick={() => openEditAllowance(member)}
+                aria-label={`Allowance for ${member.name}`}
+                class="inline-flex min-h-[44px] items-center justify-center rounded-xl border border-border-strong bg-surface px-3.5 py-2 text-sm font-semibold text-ink transition-colors hover:bg-surface-subtle focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+              >
+                Allowance
+              </button>
             {/if}
 
             <button
@@ -805,3 +841,5 @@
   kid={deletingKid}
   onDeleted={showSuccessBanner}
 />
+
+<AllowanceDialog bind:open={allowanceDialogOpen} kid={allowanceKid} onSaved={showSuccessBanner} />

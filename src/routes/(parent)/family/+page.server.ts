@@ -1,9 +1,12 @@
 import { error as httpError, fail, redirect } from '@sveltejs/kit';
 import { defaultAvatarFromName, type AccentColorId } from '$lib/appearance';
 import {
+  formatAllowanceSummary,
   getSupportedTimeZones,
+  parseAllowanceDollarInput,
   parseBeltLadderFormData,
-  parseOptionalKidAgeInput
+  parseOptionalKidAgeInput,
+  parsePaydayInput
 } from '$lib/components/family/family-helpers';
 import {
   getClearSessionCookieOptions,
@@ -22,6 +25,7 @@ import type { Actions, PageServerLoad } from './$types';
 type FamilyActionName =
   | 'addKid'
   | 'updateMember'
+  | 'updateAllowance'
   | 'toggleCelebrations'
   | 'archiveKid'
   | 'deleteArchivedKid'
@@ -216,6 +220,93 @@ export const actions: Actions = {
       };
     } catch (err) {
       return handleActionError('toggleCelebrations', err, { memberId });
+    }
+  },
+
+  updateAllowance: async ({ request, locals }) => {
+    if (!locals.session) {
+      return fail(401, {
+        action: 'updateAllowance' as const,
+        success: false as const,
+        error: 'Authentication required.',
+        code: 'unauthenticated' as const
+      });
+    }
+    if (!locals.session.canAccessParent) {
+      return fail(403, {
+        action: 'updateAllowance' as const,
+        success: false as const,
+        error: 'Only a parent can perform this action.',
+        code: 'forbidden' as const
+      });
+    }
+
+    const formData = await request.formData();
+    const kidId = readStringField(formData, 'kidId').trim();
+    const enabledRaw = readStringField(formData, 'enabled').trim();
+
+    if (enabledRaw !== 'true' && enabledRaw !== 'false') {
+      return fail(400, {
+        action: 'updateAllowance' as const,
+        success: false as const,
+        error: 'Allowance setting must be on or off.',
+        memberId: kidId
+      });
+    }
+
+    const familyService = locals.familyService ?? getFamilyService();
+
+    if (enabledRaw === 'false') {
+      try {
+        const updated = await familyService.updateKidAllowance(locals.session, kidId, {
+          cents: 0
+        });
+        return {
+          action: 'updateAllowance' as const,
+          success: true as const,
+          message: `Turned allowance off for ${updated.name}.`,
+          memberId: updated.id,
+          allowance: updated.allowance
+        };
+      } catch (err) {
+        return handleActionError('updateAllowance', err, { memberId: kidId });
+      }
+    }
+
+    const parsedAmount = parseAllowanceDollarInput(readStringField(formData, 'amount'));
+    if (!parsedAmount.ok) {
+      return fail(400, {
+        action: 'updateAllowance' as const,
+        success: false as const,
+        error: parsedAmount.error,
+        memberId: kidId
+      });
+    }
+
+    const parsedPayday = parsePaydayInput(readStringField(formData, 'payday'));
+    if (!parsedPayday.ok) {
+      return fail(400, {
+        action: 'updateAllowance' as const,
+        success: false as const,
+        error: parsedPayday.error,
+        memberId: kidId
+      });
+    }
+
+    try {
+      const updated = await familyService.updateKidAllowance(locals.session, kidId, {
+        cents: parsedAmount.cents,
+        payday: parsedPayday.payday
+      });
+      return {
+        action: 'updateAllowance' as const,
+        success: true as const,
+        message: `Updated ${updated.name}'s allowance to ${formatAllowanceSummary(updated.allowance)}.`,
+        memberId: updated.id,
+        allowance: updated.allowance
+      };
+    } catch (err) {
+      return handleActionError('updateAllowance', err, { memberId: kidId });
     }
   },
 

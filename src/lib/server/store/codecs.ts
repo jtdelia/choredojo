@@ -5,6 +5,7 @@ import {
   cloneDefaultBeltLadder,
   DEFAULT_ACCENT_COLOR,
   isValidBeltId,
+  isValidWeekday,
   normalizeEmail,
   parseLocalDay,
   type AccentColorId,
@@ -143,6 +144,28 @@ export function serializeFamilyRecord(record: FamilyRecord): Record<string, unkn
   return doc;
 }
 
+export function normalizeMemberAllowance(
+  raw: MemberAllowance | Record<string, unknown> | null | undefined
+): MemberAllowance {
+  if (!raw || typeof raw !== 'object') {
+    return { cents: 0 };
+  }
+  const candidate = raw as { cents?: unknown; payday?: unknown };
+  const cents =
+    typeof candidate.cents === 'number' &&
+    Number.isSafeInteger(candidate.cents) &&
+    candidate.cents > 0
+      ? candidate.cents
+      : 0;
+  if (cents === 0) {
+    return { cents: 0 };
+  }
+  if (isValidWeekday(candidate.payday)) {
+    return { cents, payday: candidate.payday };
+  }
+  return { cents };
+}
+
 export function parseMemberRecord(id: string, data: Record<string, unknown>): MemberRecord {
   const role = data.role;
   if (role !== 'parent' && role !== 'kid') {
@@ -166,21 +189,9 @@ export function parseMemberRecord(id: string, data: Record<string, unknown>): Me
   const pinLockedPermanent = data.pinLockedPermanent === true;
   const celebrationsOn = data.celebrationsOn !== false;
 
-  const rawAllowance = (data.allowance ?? {}) as Record<string, unknown>;
-  const allowance: MemberAllowance = {
-    cents:
-      typeof rawAllowance.cents === 'number' && Number.isSafeInteger(rawAllowance.cents)
-        ? rawAllowance.cents
-        : 0
-  };
-  if (
-    typeof rawAllowance.payday === 'number' &&
-    Number.isInteger(rawAllowance.payday) &&
-    rawAllowance.payday >= 0 &&
-    rawAllowance.payday <= 6
-  ) {
-    allowance.payday = rawAllowance.payday as Weekday;
-  }
+  const allowance = normalizeMemberAllowance(
+    data.allowance as Record<string, unknown> | null | undefined
+  );
 
   const rawStreak = (data.streak ?? {}) as Record<string, unknown>;
   const streak = {
@@ -260,12 +271,7 @@ export function parseMemberRecord(id: string, data: Record<string, unknown>): Me
 }
 
 export function buildNewMemberRecord(id: string, input: CreateMemberInput): MemberRecord {
-  const allowance: MemberAllowance = {
-    cents: input.allowance?.cents ?? 0
-  };
-  if (input.allowance?.payday !== undefined) {
-    allowance.payday = input.allowance.payday;
-  }
+  const allowance = normalizeMemberAllowance(input.allowance);
 
   const record: MemberRecord = {
     id,
@@ -303,9 +309,10 @@ export function buildNewMemberRecord(id: string, input: CreateMemberInput): Memb
 }
 
 export function serializeMemberRecord(record: MemberRecord): Record<string, unknown> {
-  const allowance: Record<string, unknown> = { cents: record.allowance.cents };
-  if (record.allowance.payday !== undefined) {
-    allowance.payday = record.allowance.payday;
+  const normalizedAllowance = normalizeMemberAllowance(record.allowance);
+  const allowance: Record<string, unknown> = { cents: normalizedAllowance.cents };
+  if (normalizedAllowance.payday !== undefined) {
+    allowance.payday = normalizedAllowance.payday;
   }
 
   const doc: Record<string, unknown> = {

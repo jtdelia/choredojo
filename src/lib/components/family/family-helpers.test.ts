@@ -1,11 +1,17 @@
 import { describe, expect, it } from 'vitest';
 import {
+  ALLOWANCE_MAX_CENTS,
+  ALLOWANCE_WEEKDAY_OPTIONS,
   describeDeviceSession,
+  formatAllowanceCentsForInput,
+  formatAllowanceSummary,
   formatPinStatus,
   formatTimestampInTimezone,
   getSupportedTimeZones,
+  parseAllowanceDollarInput,
   parseBeltLadderFormData,
-  parseOptionalKidAgeInput
+  parseOptionalKidAgeInput,
+  parsePaydayInput
 } from './family-helpers';
 
 describe('family-helpers', () => {
@@ -160,5 +166,57 @@ describe('family-helpers', () => {
     expect(parseOptionalKidAgeInput('0', false)).toEqual({ ok: true, value: 0 });
     expect(parseOptionalKidAgeInput('9.5', true).ok).toBe(false);
     expect(parseOptionalKidAgeInput('abc', false).ok).toBe(false);
+  });
+
+  it('orders allowance payday weekday options Monday through Sunday and formats allowance summaries', () => {
+    expect(ALLOWANCE_WEEKDAY_OPTIONS.map((option) => option.day)).toEqual([1, 2, 3, 4, 5, 6, 0]);
+    expect(ALLOWANCE_WEEKDAY_OPTIONS.map((option) => option.label)).toEqual([
+      'Monday',
+      'Tuesday',
+      'Wednesday',
+      'Thursday',
+      'Friday',
+      'Saturday',
+      'Sunday'
+    ]);
+
+    expect(formatAllowanceSummary({ cents: 0 })).toBe('Off');
+    expect(formatAllowanceSummary({ cents: 0, payday: 5 })).toBe('Off');
+    expect(formatAllowanceSummary({ cents: 500 })).toBe('Off');
+    expect(formatAllowanceSummary({ cents: 500, payday: 5 })).toBe('$5.00 every Friday');
+    expect(formatAllowanceSummary({ cents: 1250, payday: 0 })).toBe('$12.50 every Sunday');
+    expect(formatAllowanceSummary({ cents: ALLOWANCE_MAX_CENTS, payday: 1 })).toBe(
+      '$1,000.00 every Monday'
+    );
+
+    expect(formatAllowanceCentsForInput(0)).toBe('');
+    expect(formatAllowanceCentsForInput(500)).toBe('5.00');
+    expect(formatAllowanceCentsForInput(1250)).toBe('12.50');
+  });
+
+  it('parses allowance dollar amounts and payday weekdays strictly', () => {
+    expect(parseAllowanceDollarInput('0.01')).toEqual({ ok: true, cents: 1 });
+    expect(parseAllowanceDollarInput('5')).toEqual({ ok: true, cents: 500 });
+    expect(parseAllowanceDollarInput('$5.00')).toEqual({ ok: true, cents: 500 });
+    expect(parseAllowanceDollarInput(' 12.5 ')).toEqual({ ok: true, cents: 1250 });
+    expect(parseAllowanceDollarInput('1000.00')).toEqual({ ok: true, cents: 100_000 });
+
+    expect(parseAllowanceDollarInput('').ok).toBe(false);
+    expect(parseAllowanceDollarInput('0').ok).toBe(false);
+    expect(parseAllowanceDollarInput('0.00').ok).toBe(false);
+    expect(parseAllowanceDollarInput('-5.00').ok).toBe(false);
+    expect(parseAllowanceDollarInput('1000.01').ok).toBe(false);
+    expect(parseAllowanceDollarInput('5.123').ok).toBe(false);
+    expect(parseAllowanceDollarInput('abc').ok).toBe(false);
+
+    expect(parsePaydayInput('0')).toEqual({ ok: true, payday: 0 });
+    expect(parsePaydayInput('5')).toEqual({ ok: true, payday: 5 });
+    expect(parsePaydayInput('6')).toEqual({ ok: true, payday: 6 });
+
+    expect(parsePaydayInput('').ok).toBe(false);
+    expect(parsePaydayInput('-1').ok).toBe(false);
+    expect(parsePaydayInput('7').ok).toBe(false);
+    expect(parsePaydayInput('5.5').ok).toBe(false);
+    expect(parsePaydayInput('Friday').ok).toBe(false);
   });
 });

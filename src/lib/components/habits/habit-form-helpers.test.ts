@@ -4,6 +4,7 @@ import {
   MAX_HABITS_PER_KID,
   parseHabitCreateFormData,
   parseKidHabitsFormData,
+  parseParentHabitCheckFormData,
   toggleKidHabitSelection
 } from './habit-form-helpers';
 
@@ -69,5 +70,40 @@ describe('habit-form-helpers', () => {
     const added = toggleKidHabitSelection(['h1'], 'h2');
     expect(added.limitReached).toBe(false);
     expect(added.habitIds).toEqual(['h1', 'h2']);
+  });
+
+  it('parses and validates parent week-grid habit check toggle FormData', () => {
+    const okFd = new FormData();
+    okFd.set('kidId', ' kid-1 ');
+    okFd.set('habitId', ' make-bed ');
+    okFd.set('date', '2026-06-15');
+    okFd.set('checked', 'true');
+    expect(parseParentHabitCheckFormData(okFd)).toEqual({
+      ok: true,
+      input: { kidId: 'kid-1', habitId: 'make-bed', date: '2026-06-15', checked: true }
+    });
+
+    const falseFd = new FormData();
+    falseFd.set('kidId', 'kid-1');
+    falseFd.set('habitId', 'make-bed');
+    falseFd.set('date', '2026-06-15');
+    falseFd.set('checked', 'false');
+    expect(parseParentHabitCheckFormData(falseFd)).toEqual({
+      ok: true,
+      input: { kidId: 'kid-1', habitId: 'make-bed', date: '2026-06-15', checked: false }
+    });
+
+    const missingHabit = new FormData();
+    missingHabit.set('kidId', 'kid-1');
+    missingHabit.set('date', '2026-06-15');
+    missingHabit.set('checked', 'true');
+    expect(parseParentHabitCheckFormData(missingHabit).ok).toBe(false);
+
+    const badBool = new FormData();
+    badBool.set('kidId', 'kid-1');
+    badBool.set('habitId', 'make-bed');
+    badBool.set('date', '2026-06-15');
+    badBool.set('checked', 'maybe');
+    expect(parseParentHabitCheckFormData(badBool).ok).toBe(false);
   });
 });

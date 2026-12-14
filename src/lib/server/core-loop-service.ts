@@ -613,6 +613,7 @@ export function mapStoreError(
     case 'request_not_found':
       return createError('not_found', error.message);
     case 'chore_not_assigned':
+    case 'habit_not_assigned':
     case 'completion_not_owner':
     case 'request_not_owner':
     case 'member_archived':
@@ -1599,6 +1600,8 @@ export function createCoreLoopMethods(ctx: CoreLoopRuntimeContext): CoreLoopServ
       const listLedgerEntries = ctx.requireStoreMethod('listLedgerEntries');
       const listGoals = ctx.requireStoreMethod('listGoals');
       const listHabits = kid.habitIds.length > 0 ? ctx.requireStoreMethod('listHabits') : null;
+      const listHabitChecksForKidInRange =
+        kid.habitIds.length > 0 ? ctx.requireStoreMethod('listHabitChecksForKidInRange') : null;
       const listUnseenCelebrationsForKid = kid.celebrationsOn
         ? ctx.requireStoreMethod('listUnseenCelebrationsForKid')
         : null;
@@ -1610,6 +1613,7 @@ export function createCoreLoopMethods(ctx: CoreLoopRuntimeContext): CoreLoopServ
         ledgerEntries,
         activeGoals,
         allHabits,
+        todayHabitChecks,
         unseenCelebrations
       ] = await Promise.all([
         listChores({ includeArchived: true }),
@@ -1618,6 +1622,9 @@ export function createCoreLoopMethods(ctx: CoreLoopRuntimeContext): CoreLoopServ
         listLedgerEntries({ kidId: kid.id }),
         listGoals({ kidId: kid.id, includeArchived: false }),
         listHabits ? listHabits() : Promise.resolve([]),
+        listHabitChecksForKidInRange
+          ? listHabitChecksForKidInRange(kid.id, today, today)
+          : Promise.resolve([]),
         listUnseenCelebrationsForKid
           ? listUnseenCelebrationsForKid(kid.id)
           : Promise.resolve([] as CelebrationRecord[])
@@ -1818,15 +1825,21 @@ export function createCoreLoopMethods(ctx: CoreLoopRuntimeContext): CoreLoopServ
           .filter((habit) => habit.archivedAt === undefined)
           .map((habit) => [habit.id, habit])
       );
+      const checkedHabitIds = new Set(todayHabitChecks.map((check) => check.habitId));
       const habits: KidHomeHabitItemView[] = [];
       for (const habitId of kid.habitIds) {
         const habit = habitById.get(habitId);
         if (habit) {
+          const checked = checkedHabitIds.has(habit.id);
+          dueCount += 1;
+          if (checked) {
+            doneCount += 1;
+          }
           habits.push({
             id: habit.id,
             name: habit.name,
             icon: habit.icon,
-            checked: false
+            checked
           });
         }
       }

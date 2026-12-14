@@ -1,6 +1,6 @@
 <script lang="ts">
   import { invalidateAll } from '$app/navigation';
-  import { SvelteSet } from 'svelte/reactivity';
+  import { SvelteMap, SvelteSet } from 'svelte/reactivity';
   import BalanceTile from '$lib/components/kid/BalanceTile.svelte';
   import BeltTile from '$lib/components/kid/BeltTile.svelte';
   import CelebrationsToggle from '$lib/components/kid/CelebrationsToggle.svelte';
@@ -16,6 +16,7 @@
     checkChoreRequest,
     dismissCelebrationsRequest,
     toggleCelebrationsRequest,
+    toggleHabitRequest,
     undoCompletionRequest
   } from '$lib/components/kid/kid-home-actions';
   import { ConfettiCelebrationSheet } from '$lib/components/ui';
@@ -27,9 +28,12 @@
   let celebrationSheetOpen = $state(false);
   let actionError = $state<string | null>(null);
   const busyChoreIds = new SvelteSet<string>();
+  const busyHabitIds = new SvelteSet<string>();
   const busyRequestIds = new SvelteSet<string>();
+  const optimisticHabitChecks = new SvelteMap<string, boolean>();
   let togglingCelebrations = $state(false);
   let recentCheckedChoreId = $state<string | null>(null);
+  let recentToggledHabitId = $state<string | null>(null);
   const dismissedCelebrationIds = new SvelteSet<string>();
   let lastOpenedBatchKey = $state<string | null>(null);
 
@@ -42,10 +46,60 @@
       lastKidId = currentKidId;
       actionError = null;
       recentCheckedChoreId = null;
+      recentToggledHabitId = null;
+      optimisticHabitChecks.clear();
       requestSheetOpen = false;
       celebrationSheetOpen = false;
       lastOpenedBatchKey = null;
     }
+  });
+
+  const effectiveHabits = $derived(
+    home
+      ? home.habits.map((habit) => ({
+          ...habit,
+          checked: optimisticHabitChecks.has(habit.id)
+            ? (optimisticHabitChecks.get(habit.id) ?? habit.checked)
+            : habit.checked
+        }))
+      : []
+  );
+
+  const effectiveTodayTile = $derived.by(() => {
+    if (!home) {
+      return null;
+    }
+    let delta = 0;
+    for (const habit of home.habits) {
+      if (optimisticHabitChecks.has(habit.id)) {
+        const next = optimisticHabitChecks.get(habit.id) ?? habit.checked;
+        delta += (next ? 1 : 0) - (habit.checked ? 1 : 0);
+      }
+    }
+    if (delta === 0) {
+      return home.todayTile;
+    }
+    return {
+      ...home.todayTile,
+      doneCount: Math.max(0, Math.min(home.todayTile.dueCount, home.todayTile.doneCount + delta))
+    };
+  });
+
+  const choreProgress = $derived.by(() => {
+    if (!home) {
+      return { doneCount: 0, dueCount: 0 };
+    }
+    let dueCount = 0;
+    let doneCount = 0;
+    for (const chore of home.chores) {
+      if (chore.countsAsDue) {
+        dueCount += 1;
+      }
+      if (chore.status === 'pending' || chore.status === 'approved') {
+        doneCount += 1;
+      }
+    }
+    return { doneCount, dueCount };
   });
 
   const visibleCelebrations = $derived(
@@ -82,6 +136,39 @@
     } else {
       busyRequestIds.delete(requestId);
     }
+  }
+
+  function setHabitBusy(habitId: string, busy: boolean): void {
+    if (busy) {
+      busyHabitIds.add(habitId);
+    } else {
+      busyHabitIds.delete(habitId);
+    }
+  }
+
+  async function handleToggleHabit(habitId: string, nextChecked: boolean): Promise<void> {
+    if (busyHabitIds.has(habitId)) {
+      return;
+    }
+    actionError = null;
+    optimisticHabitChecks.set(habitId, nextChecked);
+    recentToggledHabitId = nextChecked ? habitId : null;
+    setHabitBusy(habitId, true);
+
+    const result = await toggleHabitRequest(habitId, nextChecked);
+    setHabitBusy(habitId, false);
+
+    if (!result.ok) {
+      optimisticHabitChecks.delete(habitId);
+      if (recentToggledHabitId === habitId) {
+        recentToggledHabitId = null;
+      }
+      actionError = result.error;
+      return;
+    }
+
+    await invalidateAll();
+    optimisticHabitChecks.delete(habitId);
   }
 
   async function handleCheckChore(choreId: string): Promise<void> {
@@ -215,15 +302,15 @@
 
     <div data-testid="kid-home-tiles" class="grid grid-cols-1 gap-3 sm:grid-cols-2">
       <BalanceTile balanceTile={home.balanceTile} />
-      <TodayTile todayTile={home.todayTile} />
+      <TodayTile todayTile={effectiveTodayTile ?? home.todayTile} />
       <BeltTile beltTile={home.beltTile} />
       <GoalTile goalTile={home.goalTile} />
     </div>
 
     <ChoreList
       chores={home.chores}
-      doneCount={home.todayTile.doneCount}
-      dueCount={home.todayTile.dueCount}
+      doneCount={choreProgress.doneCount}
+      dueCount={choreProgress.dueCount}
       {busyChoreIds}
       {recentCheckedChoreId}
       onCheck={handleCheckChore}
@@ -239,7 +326,12 @@
       onCancel={handleCancelRequest}
     />
 
-    <HabitsSection habits={home.habits} />
+    <HabitsSection
+      habits={effectiveHabits}
+      {busyHabitIds}
+      {recentToggledHabitId}
+      onToggle={handleToggleHabit}
+    />
 
     <CelebrationsToggle
       celebrationsOn={home.celebrationsOn}

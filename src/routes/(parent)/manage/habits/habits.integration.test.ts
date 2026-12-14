@@ -346,4 +346,124 @@ describe('/manage/habits server load and actions (integration)', () => {
     // Zero ledger entries across all habit operations
     expect(await store.listLedgerEntries()).toEqual([]);
   });
+
+  it('loads the Monday–Sunday week grid and supports parent-only toggleHabitCheck for past/today days while rejecting future days and kids', async () => {
+    const store = createFamilyStore(getTestFirestore());
+    // Wednesday 2026-06-17 11:00 PDT
+    const { service } = createHarness('2026-06-17T18:00:00.000Z');
+    const { parentSession, riley } = await seedFamilyWithTwoKids(service);
+
+    const initial = await load(makeLoadEvent({ service, session: parentSession }));
+    if (!initial) throw new Error('Expected load data');
+    expect(initial.weekStart).toBe('2026-06-15');
+    expect(initial.weekEnd).toBe('2026-06-21');
+    expect(initial.weekDays).toHaveLength(7);
+    expect(initial.weekDays.map((d: { status: string }) => d.status)).toEqual([
+      'past',
+      'past',
+      'today',
+      'future',
+      'future',
+      'future',
+      'future'
+    ]);
+
+    const makeBed = initial.pool.find((h: ParentHabitItemView) => h.name === 'Make bed')!;
+    await service.setKidHabits(parentSession, riley.id, [makeBed.id]);
+
+    // Parent checks Monday (past) and Wednesday (today)
+    const togglePast = await actions.toggleHabitCheck(
+      makeActionEvent({
+        service,
+        session: parentSession,
+        fields: {
+          kidId: riley.id,
+          habitId: makeBed.id,
+          date: '2026-06-15',
+          checked: 'true'
+        }
+      })
+    );
+    expect(isActionFailure(togglePast)).toBe(false);
+    expect(togglePast).toMatchObject({
+      action: 'toggleHabitCheck',
+      success: true,
+      result: { kidId: riley.id, habitId: makeBed.id, date: '2026-06-15', checked: true }
+    });
+
+    const toggleToday = await actions.toggleHabitCheck(
+      makeActionEvent({
+        service,
+        session: parentSession,
+        fields: {
+          kidId: riley.id,
+          habitId: makeBed.id,
+          date: '2026-06-17',
+          checked: 'true'
+        }
+      })
+    );
+    expect(isActionFailure(toggleToday)).toBe(false);
+
+    const refreshed = await load(
+      makeLoadEvent({
+        service,
+        session: parentSession,
+        url: `https://choredojo.run.app/manage/habits?kid=${riley.id}`
+      })
+    );
+    const rileyEntry = refreshed?.kidHabits.find(
+      (entry: { kid: { id: string } }) => entry.kid.id === riley.id
+    );
+    expect(rileyEntry?.weekRows).toHaveLength(1);
+    expect(rileyEntry?.weekRows[0].cells.map((c: { checked: boolean }) => c.checked)).toEqual([
+      true,
+      false,
+      true,
+      false,
+      false,
+      false,
+      false
+    ]);
+
+    // Reject future date & out-of-week date -> 400
+    for (const blockedDate of ['2026-06-18', '2026-06-14', '2026-06-22', 'not-a-date']) {
+      const res = await actions.toggleHabitCheck(
+        makeActionEvent({
+          service,
+          session: parentSession,
+          fields: {
+            kidId: riley.id,
+            habitId: makeBed.id,
+            date: blockedDate,
+            checked: 'true'
+          }
+        })
+      );
+      expect(isActionFailure(res)).toBe(true);
+      if (isActionFailure(res)) {
+        expect(res.status).toBe(400);
+      }
+    }
+
+    // Kid session blocked with 403
+    const link = await service.createDeviceLinkCode(parentSession, { lockedKidId: riley.id });
+    const kidDevice = await service.redeemDeviceLinkCode(link.code);
+    const kidToggle = await actions.toggleHabitCheck(
+      makeActionEvent({
+        service,
+        session: kidDevice.session,
+        fields: {
+          kidId: riley.id,
+          habitId: makeBed.id,
+          date: '2026-06-15',
+          checked: 'false'
+        }
+      })
+    );
+    expect(isActionFailure(kidToggle) && kidToggle.status === 403).toBe(true);
+
+    // Zero ledger entries
+    expect(await store.listLedgerEntries()).toEqual([]);
+  });
 });

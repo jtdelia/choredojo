@@ -53,6 +53,7 @@ export type StoreErrorCode =
   | 'chore_not_assigned'
   | 'habit_not_found'
   | 'habit_archived'
+  | 'habit_not_assigned'
   | 'habit_limit_exceeded'
   | 'completion_not_found'
   | 'completion_already_exists'
@@ -252,6 +253,34 @@ export interface HabitRecord {
   icon: string;
   starter: boolean;
   archivedAt?: string;
+}
+
+export interface HabitCheckRecord {
+  id: string;
+  kidId: string;
+  habitId: string;
+  date: LocalDay;
+  checkedAt: string;
+  checkedBy: string;
+}
+
+export interface SetHabitCheckInput {
+  kidId: string;
+  habitId: string;
+  date: LocalDay;
+  checked: boolean;
+  checkedBy: string;
+  checkedAt: string;
+}
+
+export interface SetHabitCheckResult {
+  id: string;
+  kidId: string;
+  habitId: string;
+  date: LocalDay;
+  checked: boolean;
+  changed: boolean;
+  record: HabitCheckRecord | null;
 }
 
 export interface SessionRecord {
@@ -633,6 +662,13 @@ export interface FamilyStore {
   archiveHabit(habitId: string, archivedAt: string): Promise<HabitRecord>;
   ensureStarterHabits(presets: readonly StarterHabitPreset[]): Promise<HabitRecord[]>;
   setKidHabits(kidId: string, habitIds: readonly string[]): Promise<MemberRecord>;
+  setHabitCheck(input: SetHabitCheckInput): Promise<SetHabitCheckResult>;
+  listHabitChecksForKidInRange(
+    kidId: string,
+    startDate: LocalDay,
+    endDate: LocalDay
+  ): Promise<HabitCheckRecord[]>;
+  listHabitChecksInRange(startDate: LocalDay, endDate: LocalDay): Promise<HabitCheckRecord[]>;
 
   // Completions
   getCompletion(completionId: string): Promise<CompletionRecord | null>;

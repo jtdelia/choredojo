@@ -48,6 +48,17 @@ export function undoCompletionRequest(completionId: string): Promise<KidHomeActi
   return postKidHomeApi({ action: 'undoCompletion', completionId });
 }
 
+export function toggleHabitRequest(
+  habitId: string,
+  checked: boolean
+): Promise<KidHomeActionResult<{ habitCheck: { habitId: string; checked: boolean } }>> {
+  return postKidHomeApi<{ habitCheck: { habitId: string; checked: boolean } }>({
+    action: 'toggleHabit',
+    habitId,
+    checked
+  });
+}
+
 export function createKidRequest(input: {
   kind: RequestKind;
   name: string;

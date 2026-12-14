@@ -1,7 +1,9 @@
 <script lang="ts">
   import { RadioGroup } from 'bits-ui';
   import type { AccentColorId } from '$lib/appearance';
-  import { BottomSheet, IconPicker, formatUsdCents } from '$lib/components/ui';
+  import BottomSheet from '$lib/components/ui/BottomSheet.svelte';
+  import IconPicker from '$lib/components/ui/IconPicker.svelte';
+  import { formatUsdCents } from '$lib/components/ui/count-up';
   import { CURATED_ICONS, DEFAULT_CHORE_ICON } from '$lib/icons';
   import type { RequestKind } from '$lib/server/domain';
   import {

@@ -1,5 +1,7 @@
 <script lang="ts">
-  import { ChoreIcon, SwipeRow, formatUsdCents } from '$lib/components/ui';
+  import ChoreIcon from '$lib/components/ui/ChoreIcon.svelte';
+  import SwipeRow from '$lib/components/ui/SwipeRow.svelte';
+  import { formatUsdCents } from '$lib/components/ui/count-up';
   import { CURATED_ICONS } from '$lib/icons';
   import { triggerCheckHaptic } from '$lib/motion';
   import type { KidHomeChoreItemView, KidHomeChoreStatus } from '$lib/server/family-service';

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { formatUsdCents } from '$lib/components/ui';
+  import { formatUsdCents } from '$lib/components/ui/count-up';
   import type { KidHomeGoalTileView } from '$lib/server/family-service';
   import GoalJarVisual from './GoalJarVisual.svelte';
 

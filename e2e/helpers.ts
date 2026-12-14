@@ -1,3 +1,4 @@
+import AxeBuilder from '@axe-core/playwright';
 import {
   expect,
   type Browser,
@@ -225,10 +226,15 @@ export async function expectNoHorizontalOverflow(page: Page): Promise<void> {
 
 export async function expectMinTapTarget(locator: Locator, minPx = 44): Promise<void> {
   await expect(locator).toBeVisible();
-  const box = await locator.boundingBox();
-  expect(box, 'Expected visible bounding box for interactive control').not.toBeNull();
-  expect(box!.height).toBeGreaterThanOrEqual(minPx);
-  expect(box!.width).toBeGreaterThanOrEqual(minPx);
+  await expect
+    .poll(
+      async () => {
+        const box = await locator.boundingBox();
+        return box ? Math.min(box.width, box.height) : 0;
+      },
+      { message: `Expected visible tap target >= ${minPx}px`, timeout: 2_000 }
+    )
+    .toBeGreaterThanOrEqual(minPx);
 }
 
 export function parseRgb(color: string): [number, number, number] {
@@ -380,6 +386,17 @@ export async function swipeRowHorizontal(
   const surface = cardLocator.locator('[data-swipe-surface]').first();
   await expect(surface).toBeVisible();
   await surface.scrollIntoViewIfNeeded();
+  await page.evaluate(() =>
+    Promise.all(
+      document
+        .getAnimations()
+        .filter((anim) => {
+          const effect = anim.effect as KeyframeEffect | null;
+          return Boolean(effect?.pseudoElement?.startsWith('::view-transition'));
+        })
+        .map((anim) => anim.finished.catch(() => undefined))
+    )
+  );
 
   const box = await surface.boundingBox();
   expect(box, 'Expected visible bounding box for swipe surface').not.toBeNull();
@@ -468,4 +485,40 @@ export async function waitForUndoApprovalCommit(page: Page): Promise<void> {
   const response = await responsePromise;
   expect(response.status()).toBe(200);
   await expect(page.getByRole('status').filter({ hasText: /Undo/i })).toHaveCount(0);
+}
+
+export const AXE_WCAG_22_AA_TAGS = [
+  'wcag2a',
+  'wcag2aa',
+  'wcag21a',
+  'wcag21aa',
+  'wcag22aa'
+] as const;
+
+export async function assertNoSeriousAxeViolations(page: Page, screenName: string): Promise<void> {
+  const results = await new AxeBuilder({ page }).withTags([...AXE_WCAG_22_AA_TAGS]).analyze();
+
+  const seriousOrCritical = results.violations.filter(
+    (violation) => violation.impact === 'serious' || violation.impact === 'critical'
+  );
+
+  if (seriousOrCritical.length > 0) {
+    const formatted = seriousOrCritical
+      .map((violation) => {
+        const nodes = violation.nodes
+          .slice(0, 5)
+          .map(
+            (node) =>
+              `    - target: ${node.target.join(', ')}\n      html: ${node.html}\n      summary: ${node.failureSummary ?? 'n/a'}`
+          )
+          .join('\n');
+        return `  [${violation.impact?.toUpperCase()}] ${violation.id}: ${violation.help} (${violation.helpUrl})\n${nodes}`;
+      })
+      .join('\n');
+
+    expect(
+      seriousOrCritical,
+      `Found ${seriousOrCritical.length} serious/critical WCAG 2.2 AA axe violation(s) on ${screenName} (${page.url()}):\n${formatted}`
+    ).toEqual([]);
+  }
 }

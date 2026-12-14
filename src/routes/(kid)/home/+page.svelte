@@ -1,6 +1,8 @@
 <script lang="ts">
   import { invalidateAll } from '$app/navigation';
+  import type { Component } from 'svelte';
   import { SvelteMap, SvelteSet } from 'svelte/reactivity';
+  import type { AccentColorId } from '$lib/appearance';
   import BalanceTile from '$lib/components/kid/BalanceTile.svelte';
   import BeltTile from '$lib/components/kid/BeltTile.svelte';
   import CelebrationsToggle from '$lib/components/kid/CelebrationsToggle.svelte';
@@ -8,7 +10,6 @@
   import GoalTile from '$lib/components/kid/GoalTile.svelte';
   import HabitsSection from '$lib/components/kid/HabitsSection.svelte';
   import PendingRequestsSection from '$lib/components/kid/PendingRequestsSection.svelte';
-  import RequestSheet from '$lib/components/kid/RequestSheet.svelte';
   import TodayTile from '$lib/components/kid/TodayTile.svelte';
   import { summarizeCelebrations } from '$lib/components/kid/home-helpers';
   import {
@@ -19,13 +20,55 @@
     toggleHabitRequest,
     undoCompletionRequest
   } from '$lib/components/kid/kid-home-actions';
-  import { ConfettiCelebrationSheet } from '$lib/components/ui';
+  import type { CelebrationSummaryItem } from '$lib/components/ui/ConfettiCelebrationSheet.svelte';
   import type { PageData } from './$types';
+
+  type RequestSheetModule = typeof import('$lib/components/kid/RequestSheet.svelte');
+  type CelebrationSheetModule = typeof import('$lib/components/ui/ConfettiCelebrationSheet.svelte');
+
+  // Lazy-loaded modal sheets so Kid Home initial JS stays strictly under the 100 KB budget.
+  const loadRequestSheet = (): Promise<RequestSheetModule> =>
+    import('$lib/components/kid/RequestSheet.svelte');
+  const loadCelebrationSheet = (): Promise<CelebrationSheetModule> =>
+    import('$lib/components/ui/ConfettiCelebrationSheet.svelte');
 
   let { data }: { data: PageData } = $props();
 
+  let RequestSheetComponent = $state<Component<{
+    open: boolean;
+    accent: AccentColorId;
+    onCreated: () => Promise<void> | void;
+  }> | null>(null);
+  let CelebrationSheetComponent = $state<Component<{
+    open: boolean;
+    items: readonly CelebrationSummaryItem[];
+    oldBalanceCents?: number;
+    newBalanceCents?: number;
+    title?: string;
+    description?: string;
+    accent?: AccentColorId;
+    dismissLabel?: string;
+    onDismiss?: () => void;
+  }> | null>(null);
+
   let requestSheetOpen = $state(false);
   let celebrationSheetOpen = $state(false);
+
+  async function openRequestSheet(): Promise<void> {
+    if (!RequestSheetComponent) {
+      const mod = await loadRequestSheet();
+      RequestSheetComponent = mod.default;
+    }
+    requestSheetOpen = true;
+  }
+
+  async function openCelebrationSheet(): Promise<void> {
+    if (!CelebrationSheetComponent) {
+      const mod = await loadCelebrationSheet();
+      CelebrationSheetComponent = mod.default;
+    }
+    celebrationSheetOpen = true;
+  }
   let actionError = $state<string | null>(null);
   const busyChoreIds = new SvelteSet<string>();
   const busyHabitIds = new SvelteSet<string>();
@@ -115,7 +158,7 @@
     if (home && home.celebrationsOn && activeBatchKey.length > 0) {
       if (activeBatchKey !== lastOpenedBatchKey) {
         lastOpenedBatchKey = activeBatchKey;
-        celebrationSheetOpen = true;
+        void openCelebrationSheet();
       }
     } else if (activeBatchKey.length === 0) {
       lastOpenedBatchKey = null;
@@ -316,7 +359,7 @@
       onCheck={handleCheckChore}
       onUndo={handleUndoCompletion}
       onOpenRequest={() => {
-        requestSheetOpen = true;
+        void openRequestSheet();
       }}
     />
 
@@ -340,24 +383,28 @@
     />
   </div>
 
-  <RequestSheet
-    bind:open={requestSheetOpen}
-    accent={home.kid.color}
-    onCreated={async () => {
-      await invalidateAll();
-    }}
-  />
+  {#if RequestSheetComponent}
+    <RequestSheetComponent
+      bind:open={requestSheetOpen}
+      accent={home.kid.color}
+      onCreated={async () => {
+        await invalidateAll();
+      }}
+    />
+  {/if}
 
-  <ConfettiCelebrationSheet
-    bind:open={celebrationSheetOpen}
-    items={celebrationSummary.items}
-    oldBalanceCents={celebrationSummary.oldBalanceCents}
-    newBalanceCents={celebrationSummary.newBalanceCents}
-    title={celebrationSummary.title}
-    description={celebrationSummary.description}
-    accent={home.kid.color}
-    onDismiss={handleDismissCelebrations}
-  />
+  {#if CelebrationSheetComponent}
+    <CelebrationSheetComponent
+      bind:open={celebrationSheetOpen}
+      items={celebrationSummary.items}
+      oldBalanceCents={celebrationSummary.oldBalanceCents}
+      newBalanceCents={celebrationSummary.newBalanceCents}
+      title={celebrationSummary.title}
+      description={celebrationSummary.description}
+      accent={home.kid.color}
+      onDismiss={handleDismissCelebrations}
+    />
+  {/if}
 {:else}
   <section class="rounded-2xl border border-border bg-surface p-6 text-center shadow-sm">
     <h1 class="text-lg font-bold text-ink">Choose a kid profile</h1>

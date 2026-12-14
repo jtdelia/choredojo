@@ -146,12 +146,21 @@
                         optimisticCells.delete(key);
                       };
                     }}
-                    class="flex justify-center"
+                    class="flex flex-col items-center gap-0.5"
                   >
                     <input type="hidden" name="kidId" value={kid.id} />
                     <input type="hidden" name="habitId" value={row.habitId} />
                     <input type="hidden" name="date" value={cell.date} />
                     <input type="hidden" name="checked" value={checked ? 'false' : 'true'} />
+                    <span
+                      aria-hidden="true"
+                      class={`text-[10px] leading-none font-semibold sm:hidden ${
+                        cell.status === 'today' ? 'text-accent-strong' : 'text-ink-secondary'
+                      }`}
+                    >
+                      {day?.shortLabel.slice(0, 1) ?? ''}
+                      <span class="tabular-nums">{day?.dayNumber ?? ''}</span>
+                    </span>
                     <button
                       type="submit"
                       disabled={busy}
@@ -162,7 +171,7 @@
                       data-date={cell.date}
                       data-status={cell.status}
                       data-checked={checked ? 'true' : 'false'}
-                      class={`flex min-h-[44px] w-full flex-col items-center justify-center rounded-xl border text-xs font-bold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:opacity-60 sm:w-12 ${
+                      class={`flex min-h-[44px] w-full items-center justify-center rounded-xl border text-xs font-bold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:opacity-60 sm:w-12 ${
                         checked
                           ? 'border-status-success/40 bg-status-success-soft text-status-success'
                           : cell.status === 'today'
@@ -170,11 +179,7 @@
                             : 'border-border-strong bg-surface text-ink-secondary hover:bg-surface-subtle'
                       }`}
                     >
-                      <span class="text-[10px] leading-none font-semibold sm:hidden">
-                        {day?.shortLabel.slice(0, 1) ?? ''}
-                        <span class="tabular-nums">{day?.dayNumber ?? ''}</span>
-                      </span>
-                      <span class="mt-0.5 flex h-5 w-5 items-center justify-center sm:mt-0">
+                      <span class="flex h-5 w-5 items-center justify-center">
                         {#if checked}
                           <svg
                             viewBox="0 0 24 24"
@@ -198,7 +203,14 @@
                     </button>
                   </form>
                 {:else}
-                  <div class="flex justify-center">
+                  <div class="flex flex-col items-center gap-0.5">
+                    <span
+                      aria-hidden="true"
+                      class="text-[10px] leading-none text-ink-muted sm:hidden"
+                    >
+                      {day?.shortLabel.slice(0, 1) ?? ''}
+                      <span class="tabular-nums">{day?.dayNumber ?? ''}</span>
+                    </span>
                     <button
                       type="button"
                       disabled
@@ -209,13 +221,9 @@
                       data-date={cell.date}
                       data-status={cell.status}
                       data-checked="false"
-                      class="flex min-h-[44px] w-full cursor-not-allowed flex-col items-center justify-center rounded-xl border border-dashed border-border bg-surface-subtle/50 text-xs font-semibold text-ink-muted opacity-50 sm:w-12"
+                      class="flex min-h-[44px] w-full cursor-not-allowed items-center justify-center rounded-xl border border-dashed border-border bg-surface-subtle/50 text-xs font-semibold text-ink-muted opacity-50 sm:w-12"
                     >
-                      <span class="text-[10px] leading-none sm:hidden">
-                        {day?.shortLabel.slice(0, 1) ?? ''}
-                        <span class="tabular-nums">{day?.dayNumber ?? ''}</span>
-                      </span>
-                      <span aria-hidden="true" class="mt-0.5 text-xs leading-none sm:mt-0">·</span>
+                      <span aria-hidden="true" class="text-xs leading-none">·</span>
                     </button>
                   </div>
                 {/if}

@@ -129,20 +129,56 @@ export function makeRequestLedgerId(requestId: string): string {
   return `request_${requireNonEmptyId(requestId, 'requestId')}`;
 }
 
+function requireSafeLedgerKey(value: string, label: string): string {
+  const normalized = requireNonEmptyId(value, label);
+  if (normalized.includes('/')) {
+    throw new RangeError(`${label} must not contain "/".`);
+  }
+  return normalized;
+}
+
 export interface GoalDepositLedgerIds {
   spendableId: string;
   goalId: string;
 }
 
 export function makeGoalDepositLedgerIds(depositId: string): GoalDepositLedgerIds {
-  const normalized = requireNonEmptyId(depositId, 'depositId');
-  if (normalized.includes('/')) {
-    throw new RangeError('depositId must not contain "/".');
-  }
+  const normalized = requireSafeLedgerKey(depositId, 'depositId');
   return {
     spendableId: `goal_deposit_${normalized}_spendable`,
     goalId: `goal_deposit_${normalized}_goal`
   };
+}
+
+export interface GoalToGoalTransferLedgerIds {
+  sourceGoalId: string;
+  targetGoalId: string;
+}
+
+export function makeGoalToGoalTransferLedgerIds(transferId: string): GoalToGoalTransferLedgerIds {
+  const normalized = requireSafeLedgerKey(transferId, 'transferId');
+  return {
+    sourceGoalId: `goal_transfer_${normalized}_out`,
+    targetGoalId: `goal_transfer_${normalized}_in`
+  };
+}
+
+export interface GoalToVaultTransferLedgerIds {
+  goalId: string;
+  vaultId: string;
+}
+
+export function makeGoalToVaultTransferLedgerIds(transferId: string): GoalToVaultTransferLedgerIds {
+  const normalized = requireSafeLedgerKey(transferId, 'transferId');
+  return {
+    goalId: `goal_to_vault_${normalized}_out`,
+    vaultId: `goal_to_vault_${normalized}_vault`
+  };
+}
+
+export function makeGoalPayoutLedgerId(payoutId: string): string {
+  const normalized = requireSafeLedgerKey(payoutId, 'payoutId');
+  return `goal_payout_${normalized}`;
 }
 
 export function makeCashoutSpendableLedgerId(cashoutId: string): string {

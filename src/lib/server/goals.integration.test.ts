@@ -464,3 +464,295 @@ describe('Goals service — Kid creation, rename, target bounds, capped deposits
     expect((await service.reconcileFamilyLedgers()).ok).toBe(true);
   });
 });
+
+describe('Parent Goal management — move money, adjust target, Pay out goal, archive & authorization (integration)', () => {
+  beforeEach(async () => {
+    await clearEmulators();
+  });
+
+  afterAll(async () => {
+    await Promise.all([disposeTestAdminApp(), disposeRuntimeAdminApp()]);
+  });
+
+  it('lets a Parent list a Kid goals and lower target below saved balance while keeping the Kid blocked', async () => {
+    const { service } = createHarness();
+    const { parentSession, riley, rileySession } = await seedFamilyWithTwoKids(service);
+
+    await earnViaApprovedChore(service, parentSession, rileySession, riley.id, 'Yard work', 1000);
+    const bike = await service.createKidGoal(rileySession, { name: 'Bike', targetCents: 1000 });
+    await service.depositToKidGoal(rileySession, {
+      goalId: bike.id,
+      amountCents: 600,
+      depositId: 'dep-bike-parent-target'
+    });
+
+    const parentList = await service.listKidGoalsForParent(parentSession, riley.id);
+    expect(parentList).toHaveLength(1);
+    expect(parentList[0]).toMatchObject({
+      id: bike.id,
+      name: 'Bike',
+      targetCents: 1000,
+      balanceCents: 600
+    });
+
+    // Kid still cannot lower target below saved balance (600c)
+    await expect(
+      service.updateKidGoal(rileySession, { goalId: bike.id, targetCents: 400 })
+    ).rejects.toSatisfy(
+      (err: unknown) => err instanceof FamilyServiceError && err.code === 'validation_error'
+    );
+
+    // Parent CAN lower target below saved balance (400c < 600c)
+    const lowered = await service.parentUpdateGoalTarget(parentSession, {
+      goalId: bike.id,
+      targetCents: 400
+    });
+    expect(lowered.targetCents).toBe(400);
+    expect(lowered.balanceCents).toBe(600);
+
+    // Wallet reflects the lowered target and reached status cleanly
+    const wallet = await service.getKidWallet(rileySession);
+    expect(wallet.goals[0]).toMatchObject({
+      id: bike.id,
+      targetCents: 400,
+      balanceCents: 600,
+      remainingCents: 0,
+      progressPct: 100,
+      reached: true
+    });
+
+    expect((await service.reconcileFamilyLedgers()).ok).toBe(true);
+  });
+
+  it('lets a Parent move money Goal-to-Goal (same Kid) and Goal-to-Vault atomically with paired Ledger entries and reconciliation', async () => {
+    const { service } = createHarness();
+    const { parentSession, riley, rileySession, samSession } = await seedFamilyWithTwoKids(service);
+
+    await earnViaApprovedChore(service, parentSession, rileySession, riley.id, 'Wash car', 1000);
+    const lego = await service.createKidGoal(rileySession, { name: 'Lego', targetCents: 1000 });
+    const skate = await service.createKidGoal(rileySession, {
+      name: 'Skateboard',
+      targetCents: 1000
+    });
+    const samGoal = await service.createKidGoal(samSession, { name: 'Comics', targetCents: 500 });
+
+    await service.depositToKidGoal(rileySession, {
+      goalId: lego.id,
+      amountCents: 800,
+      depositId: 'dep-lego-move'
+    });
+
+    // Cross-kid move rejected
+    await expect(
+      service.moveGoalMoneyToGoal(parentSession, {
+        sourceGoalId: lego.id,
+        targetGoalId: samGoal.id,
+        amountCents: 100
+      })
+    ).rejects.toSatisfy(
+      (err: unknown) => err instanceof FamilyServiceError && err.code === 'validation_error'
+    );
+
+    // Same-goal move rejected
+    await expect(
+      service.moveGoalMoneyToGoal(parentSession, {
+        sourceGoalId: lego.id,
+        targetGoalId: lego.id,
+        amountCents: 100
+      })
+    ).rejects.toSatisfy(
+      (err: unknown) => err instanceof FamilyServiceError && err.code === 'validation_error'
+    );
+
+    // Move $3.50 from Lego to Skateboard
+    const goalMove = await service.moveGoalMoneyToGoal(parentSession, {
+      sourceGoalId: lego.id,
+      targetGoalId: skate.id,
+      amountCents: 350,
+      transferId: 'svc-tr-g2g'
+    });
+    expect(goalMove.sourceGoal.balanceCents).toBe(450);
+    expect(goalMove.targetGoal.balanceCents).toBe(350);
+    expect(goalMove.sourceLedgerEntry.kind).toBe('goal_transfer_out');
+    expect(goalMove.targetLedgerEntry.kind).toBe('goal_transfer_in');
+
+    // Move $2.00 from Lego to Riley's Vault
+    const vaultMove = await service.moveGoalMoneyToVault(parentSession, {
+      goalId: lego.id,
+      amountCents: 200,
+      transferId: 'svc-tr-g2v'
+    });
+    expect(vaultMove.goal.balanceCents).toBe(250);
+    expect(vaultMove.member.vaultCents).toBe(200);
+    expect(vaultMove.goalLedgerEntry.kind).toBe('goal_transfer_out');
+    expect(vaultMove.vaultLedgerEntry.kind).toBe('vault_deposit');
+
+    // Kid Wallet totals reflect: $2.00 spendable + $2.50 Lego + $3.50 Skateboard + $2.00 Vault = $10.00 Balance
+    const wallet = await service.getKidWallet(rileySession);
+    expect(wallet.summary).toMatchObject({
+      balanceCents: 1000,
+      spendableCents: 200,
+      goalsCents: 600,
+      vaultCents: 200
+    });
+
+    const reconciliation = await service.reconcileFamilyLedgers();
+    expect(reconciliation.ok).toBe(true);
+    expect(reconciliation.discrepancies).toEqual([]);
+  });
+
+  it('supports Pay out goal with and without archiving, and archiving Goals hides them from Wallet/Home while preserving Ledger history and rejecting deposits', async () => {
+    const { service } = createHarness();
+    const { parentSession, riley, rileySession } = await seedFamilyWithTwoKids(service);
+
+    await earnViaApprovedChore(service, parentSession, rileySession, riley.id, 'Deep clean', 1500);
+    const gKeep = await service.createKidGoal(rileySession, { name: 'Art Kit', targetCents: 500 });
+    const gPayArchive = await service.createKidGoal(rileySession, {
+      name: 'Headphones',
+      targetCents: 600
+    });
+    const gDirectArchive = await service.createKidGoal(rileySession, {
+      name: 'Soccer Ball',
+      targetCents: 400
+    });
+
+    await service.depositToKidGoal(rileySession, {
+      goalId: gKeep.id,
+      amountCents: 500,
+      depositId: 'dep-art'
+    });
+    await service.depositToKidGoal(rileySession, {
+      goalId: gPayArchive.id,
+      amountCents: 600,
+      depositId: 'dep-headphones'
+    });
+    await service.depositToKidGoal(rileySession, {
+      goalId: gDirectArchive.id,
+      amountCents: 200,
+      depositId: 'dep-soccer'
+    });
+
+    // Pay out Art Kit WITHOUT archiving -> stays active at $0.00
+    const payoutKeep = await service.payoutGoal(parentSession, {
+      goalId: gKeep.id,
+      archiveAfter: false,
+      payoutId: 'svc-po-art'
+    });
+    expect(payoutKeep.paidOutCents).toBe(500);
+    expect(payoutKeep.goal.balanceCents).toBe(0);
+    expect(payoutKeep.goal.archivedAt).toBeUndefined();
+    expect(payoutKeep.ledgerEntry).toMatchObject({
+      place: 'goal',
+      goalId: gKeep.id,
+      amountCents: -500,
+      kind: 'goal_payout'
+    });
+
+    // Paying out Art Kit again when $0.00 fails with conflict
+    await expect(
+      service.payoutGoal(parentSession, { goalId: gKeep.id, archiveAfter: false })
+    ).rejects.toSatisfy(
+      (err: unknown) => err instanceof FamilyServiceError && err.code === 'conflict'
+    );
+
+    // Pay out Headphones WITH archiving -> zeroes balance & sets archivedAt atomically
+    const payoutArchive = await service.payoutGoal(parentSession, {
+      goalId: gPayArchive.id,
+      archiveAfter: true,
+      payoutId: 'svc-po-headphones'
+    });
+    expect(payoutArchive.paidOutCents).toBe(600);
+    expect(payoutArchive.goal.balanceCents).toBe(0);
+    expect(payoutArchive.goal.archivedAt).toBeDefined();
+
+    // Archive Soccer Ball directly
+    const archivedSoccer = await service.archiveGoal(parentSession, gDirectArchive.id);
+    expect(archivedSoccer.archivedAt).toBeDefined();
+    expect(archivedSoccer.balanceCents).toBe(200);
+
+    // Active Wallet & Home hide archived goals, while keeping Art Kit active and Ledger history intact
+    const wallet = await service.getKidWallet(rileySession);
+    expect(wallet.goals.map((g) => g.id)).toEqual([gKeep.id]);
+    expect(wallet.ledger.some((e) => e.goalId === gPayArchive.id && e.kind === 'goal_payout')).toBe(
+      true
+    );
+    expect(
+      wallet.ledger.some((e) => e.goalId === gDirectArchive.id && e.kind === 'goal_deposit')
+    ).toBe(true);
+
+    const home = await service.getKidHomeView(rileySession);
+    expect(home.goalTile.nearestGoal?.id).toBe(gKeep.id);
+
+    // Archived goals reject new Kid deposits
+    await expect(
+      service.depositToKidGoal(rileySession, { goalId: gPayArchive.id, amountCents: 100 })
+    ).rejects.toSatisfy(
+      (err: unknown) => err instanceof FamilyServiceError && err.code === 'conflict'
+    );
+    await expect(
+      service.depositToKidGoal(rileySession, { goalId: gDirectArchive.id, amountCents: 100 })
+    ).rejects.toSatisfy(
+      (err: unknown) => err instanceof FamilyServiceError && err.code === 'conflict'
+    );
+
+    // Family settings exposes only active goals
+    const settings = await service.getFamilySettings(parentSession);
+    expect(settings.activeGoals.map((g) => g.id)).toEqual([gKeep.id]);
+
+    const reconciliation = await service.reconcileFamilyLedgers();
+    expect(reconciliation.ok).toBe(true);
+    expect(reconciliation.discrepancies).toEqual([]);
+  });
+
+  it('rejects Kid sessions and unauthenticated callers on every parent Goal management action', async () => {
+    const { service } = createHarness();
+    const { parentSession, riley, rileySession, unlockedKidSession } =
+      await seedFamilyWithTwoKids(service);
+
+    await earnViaApprovedChore(service, parentSession, rileySession, riley.id, 'Mow', 1000);
+    const g1 = await service.createKidGoal(rileySession, { name: 'Goal 1', targetCents: 500 });
+    const g2 = await service.createKidGoal(rileySession, { name: 'Goal 2', targetCents: 500 });
+    await service.depositToKidGoal(rileySession, {
+      goalId: g1.id,
+      amountCents: 300,
+      depositId: 'dep-auth-check'
+    });
+
+    const parentOnlyCalls = [
+      (s: SessionContext | null) => service.listKidGoalsForParent(s, riley.id),
+      (s: SessionContext | null) =>
+        service.parentUpdateGoalTarget(s, { goalId: g1.id, targetCents: 100 }),
+      (s: SessionContext | null) =>
+        service.moveGoalMoneyToGoal(s, {
+          sourceGoalId: g1.id,
+          targetGoalId: g2.id,
+          amountCents: 100
+        }),
+      (s: SessionContext | null) =>
+        service.moveGoalMoneyToVault(s, { goalId: g1.id, amountCents: 100 }),
+      (s: SessionContext | null) => service.payoutGoal(s, { goalId: g1.id, archiveAfter: false }),
+      (s: SessionContext | null) => service.archiveGoal(s, g1.id)
+    ];
+
+    for (const call of parentOnlyCalls) {
+      await expect(call(rileySession)).rejects.toSatisfy(
+        (err: unknown) => err instanceof FamilyServiceError && err.code === 'forbidden'
+      );
+      await expect(call(unlockedKidSession)).rejects.toSatisfy(
+        (err: unknown) => err instanceof FamilyServiceError && err.code === 'forbidden'
+      );
+      await expect(call(null)).rejects.toSatisfy(
+        (err: unknown) => err instanceof FamilyServiceError && err.code === 'unauthenticated'
+      );
+    }
+
+    // Confirm nothing was mutated by rejected calls
+    const afterGoals = await service.listKidGoalsForParent(parentSession, riley.id);
+    expect(afterGoals.find((g) => g.id === g1.id)).toMatchObject({
+      targetCents: 500,
+      balanceCents: 300
+    });
+    expect(afterGoals.find((g) => g.id === g1.id)?.archivedAt).toBeUndefined();
+    expect((await service.reconcileFamilyLedgers()).ok).toBe(true);
+  });
+});

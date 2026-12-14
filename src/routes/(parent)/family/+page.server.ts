@@ -5,6 +5,7 @@ import {
   formatAllowanceSummary,
   formatMoneyRulesSummary,
   getSupportedTimeZones,
+  GOAL_TARGET_MAX_CENTS,
   MANUAL_ADJUSTMENT_MAX_CENTS,
   parseAllowanceDollarInput,
   parseBeltLadderFormData,
@@ -36,6 +37,11 @@ type FamilyActionName =
   | 'releaseVault'
   | 'payoutVault'
   | 'applyAdjustment'
+  | 'updateGoalTarget'
+  | 'moveGoalToGoal'
+  | 'moveGoalToVault'
+  | 'payoutGoal'
+  | 'archiveGoal'
   | 'toggleCelebrations'
   | 'archiveKid'
   | 'deleteArchivedKid'
@@ -557,6 +563,239 @@ export const actions: Actions = {
       };
     } catch (err) {
       return handleActionError('applyAdjustment', err, { memberId: kidId });
+    }
+  },
+
+  updateGoalTarget: async ({ request, locals }) => {
+    if (!locals.session) {
+      return fail(401, {
+        action: 'updateGoalTarget' as const,
+        success: false as const,
+        error: 'Authentication required.',
+        code: 'unauthenticated' as const
+      });
+    }
+    if (!locals.session.canAccessParent) {
+      return fail(403, {
+        action: 'updateGoalTarget' as const,
+        success: false as const,
+        error: 'Only a parent can perform this action.',
+        code: 'forbidden' as const
+      });
+    }
+
+    const formData = await request.formData();
+    const goalId = readStringField(formData, 'goalId').trim();
+    const parsedTarget = parsePositiveDollarInput(readStringField(formData, 'target'), {
+      label: 'Goal target',
+      maxCents: GOAL_TARGET_MAX_CENTS
+    });
+    if (!parsedTarget.ok) {
+      return fail(400, {
+        action: 'updateGoalTarget' as const,
+        success: false as const,
+        error: parsedTarget.error,
+        goalId
+      });
+    }
+
+    const familyService = locals.familyService ?? getFamilyService();
+    try {
+      const updated = await familyService.parentUpdateGoalTarget(locals.session, {
+        goalId,
+        targetCents: parsedTarget.cents
+      });
+      return {
+        action: 'updateGoalTarget' as const,
+        success: true as const,
+        message: `Updated "${updated.name}" target to ${formatUsdCents(updated.targetCents)}.`,
+        goalId: updated.id
+      };
+    } catch (err) {
+      return handleActionError('updateGoalTarget', err, { goalId });
+    }
+  },
+
+  moveGoalToGoal: async ({ request, locals }) => {
+    if (!locals.session) {
+      return fail(401, {
+        action: 'moveGoalToGoal' as const,
+        success: false as const,
+        error: 'Authentication required.',
+        code: 'unauthenticated' as const
+      });
+    }
+    if (!locals.session.canAccessParent) {
+      return fail(403, {
+        action: 'moveGoalToGoal' as const,
+        success: false as const,
+        error: 'Only a parent can perform this action.',
+        code: 'forbidden' as const
+      });
+    }
+
+    const formData = await request.formData();
+    const sourceGoalId = readStringField(formData, 'sourceGoalId').trim();
+    const targetGoalId = readStringField(formData, 'targetGoalId').trim();
+    const parsedAmount = parsePositiveDollarInput(readStringField(formData, 'amount'), {
+      label: 'Transfer amount'
+    });
+    if (!parsedAmount.ok) {
+      return fail(400, {
+        action: 'moveGoalToGoal' as const,
+        success: false as const,
+        error: parsedAmount.error,
+        goalId: sourceGoalId
+      });
+    }
+    const note = readStringField(formData, 'note').trim();
+
+    const familyService = locals.familyService ?? getFamilyService();
+    try {
+      const result = await familyService.moveGoalMoneyToGoal(locals.session, {
+        sourceGoalId,
+        targetGoalId,
+        amountCents: parsedAmount.cents,
+        note: note.length > 0 ? note : undefined
+      });
+      return {
+        action: 'moveGoalToGoal' as const,
+        success: true as const,
+        message: `Moved ${formatUsdCents(parsedAmount.cents)} from "${result.sourceGoal.name}" to "${result.targetGoal.name}".`,
+        goalId: result.sourceGoal.id
+      };
+    } catch (err) {
+      return handleActionError('moveGoalToGoal', err, { goalId: sourceGoalId });
+    }
+  },
+
+  moveGoalToVault: async ({ request, locals }) => {
+    if (!locals.session) {
+      return fail(401, {
+        action: 'moveGoalToVault' as const,
+        success: false as const,
+        error: 'Authentication required.',
+        code: 'unauthenticated' as const
+      });
+    }
+    if (!locals.session.canAccessParent) {
+      return fail(403, {
+        action: 'moveGoalToVault' as const,
+        success: false as const,
+        error: 'Only a parent can perform this action.',
+        code: 'forbidden' as const
+      });
+    }
+
+    const formData = await request.formData();
+    const goalId = readStringField(formData, 'goalId').trim();
+    const parsedAmount = parsePositiveDollarInput(readStringField(formData, 'amount'), {
+      label: 'Transfer amount'
+    });
+    if (!parsedAmount.ok) {
+      return fail(400, {
+        action: 'moveGoalToVault' as const,
+        success: false as const,
+        error: parsedAmount.error,
+        goalId
+      });
+    }
+    const note = readStringField(formData, 'note').trim();
+
+    const familyService = locals.familyService ?? getFamilyService();
+    try {
+      const result = await familyService.moveGoalMoneyToVault(locals.session, {
+        goalId,
+        amountCents: parsedAmount.cents,
+        note: note.length > 0 ? note : undefined
+      });
+      return {
+        action: 'moveGoalToVault' as const,
+        success: true as const,
+        message: `Moved ${formatUsdCents(parsedAmount.cents)} from "${result.goal.name}" to ${result.member.name}'s Vault.`,
+        goalId: result.goal.id
+      };
+    } catch (err) {
+      return handleActionError('moveGoalToVault', err, { goalId });
+    }
+  },
+
+  payoutGoal: async ({ request, locals }) => {
+    if (!locals.session) {
+      return fail(401, {
+        action: 'payoutGoal' as const,
+        success: false as const,
+        error: 'Authentication required.',
+        code: 'unauthenticated' as const
+      });
+    }
+    if (!locals.session.canAccessParent) {
+      return fail(403, {
+        action: 'payoutGoal' as const,
+        success: false as const,
+        error: 'Only a parent can perform this action.',
+        code: 'forbidden' as const
+      });
+    }
+
+    const formData = await request.formData();
+    const goalId = readStringField(formData, 'goalId').trim();
+    const archiveAfterRaw = readStringField(formData, 'archiveAfter').trim();
+    const archiveAfter = archiveAfterRaw === 'true' || archiveAfterRaw === 'on';
+    const note = readStringField(formData, 'note').trim();
+
+    const familyService = locals.familyService ?? getFamilyService();
+    try {
+      const result = await familyService.payoutGoal(locals.session, {
+        goalId,
+        archiveAfter,
+        note: note.length > 0 ? note : undefined
+      });
+      return {
+        action: 'payoutGoal' as const,
+        success: true as const,
+        message: archiveAfter
+          ? `Paid out ${formatUsdCents(result.paidOutCents)} from "${result.goal.name}" and archived the goal.`
+          : `Paid out ${formatUsdCents(result.paidOutCents)} from "${result.goal.name}".`,
+        goalId: result.goal.id
+      };
+    } catch (err) {
+      return handleActionError('payoutGoal', err, { goalId });
+    }
+  },
+
+  archiveGoal: async ({ request, locals }) => {
+    if (!locals.session) {
+      return fail(401, {
+        action: 'archiveGoal' as const,
+        success: false as const,
+        error: 'Authentication required.',
+        code: 'unauthenticated' as const
+      });
+    }
+    if (!locals.session.canAccessParent) {
+      return fail(403, {
+        action: 'archiveGoal' as const,
+        success: false as const,
+        error: 'Only a parent can perform this action.',
+        code: 'forbidden' as const
+      });
+    }
+
+    const formData = await request.formData();
+    const goalId = readStringField(formData, 'goalId').trim();
+
+    const familyService = locals.familyService ?? getFamilyService();
+    try {
+      const archived = await familyService.archiveGoal(locals.session, goalId);
+      return {
+        action: 'archiveGoal' as const,
+        success: true as const,
+        message: `Archived "${archived.name}". Ledger history is preserved.`,
+        goalId: archived.id
+      };
+    } catch (err) {
+      return handleActionError('archiveGoal', err, { goalId });
     }
   },
 

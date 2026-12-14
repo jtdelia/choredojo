@@ -1,7 +1,28 @@
-import { mapStoreError, type ActiveKidAccessContext } from './core-loop-service';
-import { validateGoalName, validateGoalTargetCents, type Clock } from './domain';
-import type { FamilyServiceErrorCode, FamilyServiceStore, SessionContext } from './family-service';
-import type { FamilyStore, GoalRecord, LedgerEntryRecord, SessionRecord } from './store';
+import {
+  mapStoreError,
+  type ActiveKidAccessContext,
+  type ParentAccessContext
+} from './core-loop-service';
+import {
+  ADJUSTMENT_NOTE_MAX_LENGTH,
+  validateGoalName,
+  validateGoalTargetCents,
+  type Clock
+} from './domain';
+import type {
+  FamilyServiceErrorCode,
+  FamilyServiceStore,
+  MemberView,
+  SessionContext
+} from './family-service';
+import {
+  StoreError,
+  type FamilyStore,
+  type GoalRecord,
+  type LedgerEntryRecord,
+  type MemberRecord,
+  type SessionRecord
+} from './store';
 
 export interface CreateKidGoalInput {
   name: string;
@@ -31,6 +52,58 @@ export interface DepositToKidGoalResult {
   goalLedgerEntry: LedgerEntryRecord;
 }
 
+export interface ListKidGoalsForParentOptions {
+  includeArchived?: boolean;
+}
+
+export interface ParentUpdateGoalTargetInput {
+  goalId: string;
+  targetCents: number;
+  name?: string;
+}
+
+export interface MoveGoalMoneyToGoalInput {
+  sourceGoalId: string;
+  targetGoalId: string;
+  amountCents: number;
+  note?: string;
+  transferId?: string;
+}
+
+export interface MoveGoalMoneyToGoalResult {
+  sourceGoal: GoalRecord;
+  targetGoal: GoalRecord;
+  sourceLedgerEntry: LedgerEntryRecord;
+  targetLedgerEntry: LedgerEntryRecord;
+}
+
+export interface MoveGoalMoneyToVaultInput {
+  goalId: string;
+  amountCents: number;
+  note?: string;
+  transferId?: string;
+}
+
+export interface MoveGoalMoneyToVaultResult {
+  goal: GoalRecord;
+  member: MemberView;
+  goalLedgerEntry: LedgerEntryRecord;
+  vaultLedgerEntry: LedgerEntryRecord;
+}
+
+export interface PayoutGoalInput {
+  goalId: string;
+  archiveAfter?: boolean;
+  note?: string;
+  payoutId?: string;
+}
+
+export interface PayoutGoalResult {
+  goal: GoalRecord;
+  paidOutCents: number;
+  ledgerEntry: LedgerEntryRecord;
+}
+
 export type ParentOnlyGoalAction = 'withdraw' | 'move_out' | 'archive' | 'payout';
 
 export interface GoalsRuntimeContext {
@@ -42,10 +115,15 @@ export interface GoalsRuntimeContext {
     session: SessionContext | null | undefined,
     now: Date
   ) => Promise<SessionRecord>;
+  requireParentAccess: (
+    session: SessionContext | null | undefined,
+    now: Date
+  ) => Promise<ParentAccessContext>;
   requireActiveKidAccess: (
     session: SessionContext | null | undefined,
     now: Date
   ) => Promise<ActiveKidAccessContext>;
+  toMemberView: (record: MemberRecord, now: Date) => MemberView;
 }
 
 export interface GoalsServiceMethods {
@@ -65,6 +143,28 @@ export interface GoalsServiceMethods {
     session: SessionContext | null | undefined,
     action: ParentOnlyGoalAction
   ): Promise<never>;
+  listKidGoalsForParent(
+    session: SessionContext | null | undefined,
+    kidId: string,
+    options?: ListKidGoalsForParentOptions
+  ): Promise<GoalRecord[]>;
+  parentUpdateGoalTarget(
+    session: SessionContext | null | undefined,
+    input: ParentUpdateGoalTargetInput
+  ): Promise<GoalRecord>;
+  moveGoalMoneyToGoal(
+    session: SessionContext | null | undefined,
+    input: MoveGoalMoneyToGoalInput
+  ): Promise<MoveGoalMoneyToGoalResult>;
+  moveGoalMoneyToVault(
+    session: SessionContext | null | undefined,
+    input: MoveGoalMoneyToVaultInput
+  ): Promise<MoveGoalMoneyToVaultResult>;
+  payoutGoal(
+    session: SessionContext | null | undefined,
+    input: PayoutGoalInput
+  ): Promise<PayoutGoalResult>;
+  archiveGoal(session: SessionContext | null | undefined, goalId: string): Promise<GoalRecord>;
 }
 
 function assertNever(value: never): never {
@@ -81,6 +181,65 @@ function requireNonEmptyId(
     throw createError('validation_error', `${label} is required.`);
   }
   return trimmed;
+}
+
+function normalizeOptionalIdempotencyKey(
+  value: string | undefined,
+  label: string,
+  createError: (code: FamilyServiceErrorCode, message: string) => Error
+): string | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+  const trimmed = typeof value === 'string' ? value.trim() : '';
+  if (trimmed.length === 0 || trimmed.includes('/')) {
+    throw createError('validation_error', `Invalid ${label} idempotency key.`);
+  }
+  return trimmed;
+}
+
+function normalizeOptionalNote(
+  value: string | undefined,
+  createError: (code: FamilyServiceErrorCode, message: string) => Error
+): string | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+  if (typeof value !== 'string') {
+    throw createError('validation_error', 'Note must be text.');
+  }
+  const trimmed = value.trim();
+  if (trimmed.length === 0) {
+    return undefined;
+  }
+  if (trimmed.length > ADJUSTMENT_NOTE_MAX_LENGTH) {
+    throw createError(
+      'validation_error',
+      `Note must be ${ADJUSTMENT_NOTE_MAX_LENGTH} characters or fewer.`
+    );
+  }
+  return trimmed;
+}
+
+function requirePositiveCents(
+  value: number,
+  label: string,
+  createError: (code: FamilyServiceErrorCode, message: string) => Error
+): number {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value <= 0) {
+    throw createError('validation_error', `${label} must be at least $0.01.`);
+  }
+  return value;
+}
+
+function mapParentGoalStoreError(
+  error: unknown,
+  createError: (code: FamilyServiceErrorCode, message: string) => Error
+): Error {
+  if (error instanceof StoreError && error.code === 'member_archived') {
+    return createError('conflict', error.message);
+  }
+  return mapStoreError(error, createError);
 }
 
 function parentOnlyGoalMessage(action: ParentOnlyGoalAction): string {
@@ -246,6 +405,199 @@ export function createGoalsMethods(ctx: GoalsRuntimeContext): GoalsServiceMethod
       const now = ctx.clock.now();
       await ctx.requireLiveSession(session, now);
       throw ctx.createError('forbidden', parentOnlyGoalMessage(action));
+    },
+
+    async listKidGoalsForParent(
+      session: SessionContext | null | undefined,
+      kidId: string,
+      options: ListKidGoalsForParentOptions = {}
+    ): Promise<GoalRecord[]> {
+      const now = ctx.clock.now();
+      await ctx.requireParentAccess(session, now);
+
+      const trimmedKidId = requireNonEmptyId(kidId, 'Kid ID', ctx.createError);
+      const getMember = ctx.requireStoreMethod('getMember');
+      const member = await getMember(trimmedKidId);
+      if (!member) {
+        throw ctx.createError('not_found', `Kid "${trimmedKidId}" does not exist.`);
+      }
+      if (member.role !== 'kid') {
+        throw ctx.createError('validation_error', `Member "${trimmedKidId}" is not a kid.`);
+      }
+      if (member.archivedAt !== undefined) {
+        throw ctx.createError('conflict', `Kid "${member.name}" is archived.`);
+      }
+
+      const listGoals = ctx.requireStoreMethod('listGoals');
+      const goals = await listGoals({
+        kidId: trimmedKidId,
+        includeArchived: options.includeArchived ?? false
+      });
+      return goals.sort(
+        (a, b) => a.name.localeCompare(b.name, 'en-US') || a.id.localeCompare(b.id)
+      );
+    },
+
+    async parentUpdateGoalTarget(
+      session: SessionContext | null | undefined,
+      input: ParentUpdateGoalTargetInput
+    ): Promise<GoalRecord> {
+      const now = ctx.clock.now();
+      await ctx.requireParentAccess(session, now);
+
+      const goalId = requireNonEmptyId(input.goalId, 'Goal ID', ctx.createError);
+      let targetCents: number;
+      let name: string | undefined;
+      try {
+        targetCents = validateGoalTargetCents(input.targetCents);
+        if (input.name !== undefined) {
+          name = validateGoalName(input.name);
+        }
+      } catch (error) {
+        throw ctx.createError(
+          'validation_error',
+          error instanceof Error ? error.message : 'Invalid goal target.'
+        );
+      }
+
+      const updateGoal = ctx.requireStoreMethod('updateGoal');
+      try {
+        return await updateGoal({
+          goalId,
+          name,
+          targetCents,
+          allowTargetBelowBalance: true
+        });
+      } catch (error) {
+        throw mapParentGoalStoreError(error, ctx.createError);
+      }
+    },
+
+    async moveGoalMoneyToGoal(
+      session: SessionContext | null | undefined,
+      input: MoveGoalMoneyToGoalInput
+    ): Promise<MoveGoalMoneyToGoalResult> {
+      const now = ctx.clock.now();
+      const { actor } = await ctx.requireParentAccess(session, now);
+
+      const sourceGoalId = requireNonEmptyId(input.sourceGoalId, 'Source goal ID', ctx.createError);
+      const targetGoalId = requireNonEmptyId(input.targetGoalId, 'Target goal ID', ctx.createError);
+      if (sourceGoalId === targetGoalId) {
+        throw ctx.createError('validation_error', 'Choose a different goal to move money into.');
+      }
+      const amountCents = requirePositiveCents(
+        input.amountCents,
+        'Transfer amount',
+        ctx.createError
+      );
+      const note = normalizeOptionalNote(input.note, ctx.createError);
+      const transferId = normalizeOptionalIdempotencyKey(
+        input.transferId,
+        'transfer',
+        ctx.createError
+      );
+
+      const moveGoalMoneyToGoal = ctx.requireStoreMethod('moveGoalMoneyToGoal');
+      try {
+        return await moveGoalMoneyToGoal({
+          sourceGoalId,
+          targetGoalId,
+          amountCents,
+          by: actor.id,
+          at: now.toISOString(),
+          transferId,
+          note
+        });
+      } catch (error) {
+        throw mapParentGoalStoreError(error, ctx.createError);
+      }
+    },
+
+    async moveGoalMoneyToVault(
+      session: SessionContext | null | undefined,
+      input: MoveGoalMoneyToVaultInput
+    ): Promise<MoveGoalMoneyToVaultResult> {
+      const now = ctx.clock.now();
+      const { actor } = await ctx.requireParentAccess(session, now);
+
+      const goalId = requireNonEmptyId(input.goalId, 'Goal ID', ctx.createError);
+      const amountCents = requirePositiveCents(
+        input.amountCents,
+        'Transfer amount',
+        ctx.createError
+      );
+      const note = normalizeOptionalNote(input.note, ctx.createError);
+      const transferId = normalizeOptionalIdempotencyKey(
+        input.transferId,
+        'transfer',
+        ctx.createError
+      );
+
+      const moveGoalMoneyToVault = ctx.requireStoreMethod('moveGoalMoneyToVault');
+      try {
+        const result = await moveGoalMoneyToVault({
+          goalId,
+          amountCents,
+          by: actor.id,
+          at: now.toISOString(),
+          transferId,
+          note
+        });
+        return {
+          goal: result.goal,
+          member: ctx.toMemberView(result.member, now),
+          goalLedgerEntry: result.goalLedgerEntry,
+          vaultLedgerEntry: result.vaultLedgerEntry
+        };
+      } catch (error) {
+        throw mapParentGoalStoreError(error, ctx.createError);
+      }
+    },
+
+    async payoutGoal(
+      session: SessionContext | null | undefined,
+      input: PayoutGoalInput
+    ): Promise<PayoutGoalResult> {
+      const now = ctx.clock.now();
+      const { actor } = await ctx.requireParentAccess(session, now);
+
+      const goalId = requireNonEmptyId(input.goalId, 'Goal ID', ctx.createError);
+      const note = normalizeOptionalNote(input.note, ctx.createError);
+      const payoutId = normalizeOptionalIdempotencyKey(input.payoutId, 'payout', ctx.createError);
+
+      const payoutGoal = ctx.requireStoreMethod('payoutGoal');
+      try {
+        return await payoutGoal({
+          goalId,
+          archiveAfter: Boolean(input.archiveAfter),
+          by: actor.id,
+          at: now.toISOString(),
+          payoutId,
+          note
+        });
+      } catch (error) {
+        throw mapParentGoalStoreError(error, ctx.createError);
+      }
+    },
+
+    async archiveGoal(
+      session: SessionContext | null | undefined,
+      goalId: string
+    ): Promise<GoalRecord> {
+      const now = ctx.clock.now();
+      const { actor } = await ctx.requireParentAccess(session, now);
+
+      const trimmedGoalId = requireNonEmptyId(goalId, 'Goal ID', ctx.createError);
+      const archiveGoal = ctx.requireStoreMethod('archiveGoal');
+      try {
+        return await archiveGoal({
+          goalId: trimmedGoalId,
+          by: actor.id,
+          archivedAt: now.toISOString()
+        });
+      } catch (error) {
+        throw mapParentGoalStoreError(error, ctx.createError);
+      }
     }
   };
 }

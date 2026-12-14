@@ -647,6 +647,8 @@ export function mapStoreError(
     case 'request_wrong_kind':
     case 'goal_archived':
     case 'goal_already_reached':
+    case 'insufficient_goal_balance':
+    case 'goal_empty':
     case 'insufficient_available':
     case 'cashout_not_pending':
     case 'ledger_entry_already_exists':
@@ -664,6 +666,8 @@ export function mapStoreError(
     case 'session_not_found':
       return createError('unauthenticated', error.message);
     case 'goal_target_below_balance':
+    case 'goal_same_target':
+    case 'goal_different_kid':
     case 'cashout_below_minimum':
     case 'cashout_exceeds_available':
     case 'habit_limit_exceeded':

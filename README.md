@@ -110,7 +110,7 @@ All variables supported by `.env.example` and `scripts/deploy.sh`:
 | Variable | Required | Default | Description |
 | --- | --- | --- | --- |
 | `GCP_PROJECT_ID` | Yes | — | Your Google Cloud project ID |
-| `GCP_REGION` | No | `us-west1` | Region for Cloud Run, Firestore, and Artifact Registry (Firestore location cannot be changed after creation) |
+| `GCP_REGION` | No | `us-west1` | Region for Cloud Run, Firestore, Artifact Registry, Cloud Storage backups, and Cloud Scheduler (Firestore location cannot be changed after creation) |
 | `SERVICE_NAME` | No | `choredojo` | Cloud Run service name and prefix for supporting resources |
 | `APP_VERSION` | No | `v0.0.1` | Release tag to deploy from `ghcr.io` (ignored when `IMAGE` is set) |
 | `IMAGE_REPOSITORY` | No | `jtdelia/choredojo` | OCI repository path under `ghcr.io`; override only if deploying releases from a fork |
@@ -118,7 +118,10 @@ All variables supported by `.env.example` and `scripts/deploy.sh`:
 | `PARENT_EMAILS` | Recommended | — | Comma-separated allowlisted parent Google account email addresses; only listed addresses can sign in as parents |
 | `GOOGLE_OAUTH_CLIENT_ID` | With secret | — | Web OAuth 2.0 client ID (`*.apps.googleusercontent.com`) from step 2; must be paired with `GOOGLE_OAUTH_CLIENT_SECRET` |
 | `GOOGLE_OAUTH_CLIENT_SECRET` | With client ID | — | Web OAuth 2.0 client secret from step 2; kept strictly in gitignored `.env`, sent only to Identity Platform during `make deploy`, and never passed to Cloud Run or client bundles |
-| `TZ_DEFAULT` | No | `UTC` | Default IANA time zone (`TZ_DEFAULT`) used before first-run setup (for example, `America/Los_Angeles`) |
+| `TZ_DEFAULT` | No | `UTC` | Default IANA time zone used before first-run setup and for Cloud Scheduler jobs (for example, `America/Los_Angeles`) |
+| `BACKUP_BUCKET` | No | `<project>-<service>-backups` | Cloud Storage bucket name (without `gs://`) for nightly Firestore exports |
+| `BACKUP_RETENTION_DAYS` | No | `30` | Days to retain nightly Firestore backup objects before automatic lifecycle deletion |
+| `TICK_AUDIENCE` | No | `<service-url>/internal/tick` | Optional explicit `https://` OIDC audience for `POST /internal/tick` (omit to derive automatically from the Cloud Run URL) |
 | `BILLING_ACCOUNT_ID` | No | — | Google Cloud billing account ID (`XXXXXX-XXXXXX-XXXXXX`); when set, creates an optional monthly budget alert in `USD` (requires a USD billing account) |
 | `MONTHLY_BUDGET_USD` | No | `5` | Monthly budget alert threshold in whole `USD` (used when `BILLING_ACCOUNT_ID` is set; requires a USD billing account) |
 
@@ -136,14 +139,16 @@ Then run the idempotent deployment script:
 make deploy
 ```
 
-On a fresh project, `scripts/deploy.sh` enables the required Google Cloud APIs (including Firebase and Identity Platform) and idempotently provisions or updates:
+On a fresh project, `scripts/deploy.sh` enables the required Google Cloud APIs (including Firebase, Identity Platform, Cloud Scheduler, and Cloud Storage) and idempotently provisions or updates:
 
 - A Cloud Firestore Native database (`(default)`) with server-side `--delete-protection` (never destructive)
 - Firebase enabled on the GCP project, deny-all client security rules from `firestore.rules`, and a Firebase web app (`${SERVICE_NAME}-web`) whose public SDK config (`PUBLIC_FIREBASE_API_KEY`, `PUBLIC_FIREBASE_AUTH_DOMAIN`, `PUBLIC_FIREBASE_PROJECT_ID`, `PUBLIC_FIREBASE_APP_ID`) is passed to Cloud Run
 - An Artifact Registry Docker remote repository (`${SERVICE_NAME}-ghcr`) proxying `https://ghcr.io` (Cloud Run cannot pull from `ghcr.io` directly), with an active cleanup policy (`--no-dry-run`: keep 3 recent versions, delete cached images older than 30 days)
-- A least-privilege Cloud Run runtime service account (`${SERVICE_NAME}-runtime`) granted only `roles/datastore.user`
-- The Cloud Run service with request-based billing (0–2 instances, 512 MiB memory, 1 vCPU, startup probe on `/healthz`), public invoker access, and public Firebase web SDK config env vars (`GOOGLE_OAUTH_CLIENT_SECRET` is never passed to Cloud Run)
+- Least-privilege service accounts: `${SERVICE_NAME}-runtime` (`roles/datastore.user`) for Cloud Run and `${SERVICE_NAME}-scheduler` (`roles/datastore.importExportAdmin` on the project and `roles/storage.objectAdmin` on the backup bucket) for Cloud Scheduler
+- The Cloud Run service with request-based billing (0–2 instances, 512 MiB memory, 1 vCPU, startup probe on `/healthz`), public invoker access, public Firebase web SDK config env vars, and `SCHEDULER_SERVICE_ACCOUNT_EMAIL` for `/internal/tick` OIDC verification (`GOOGLE_OAUTH_CLIENT_SECRET` is never passed to Cloud Run)
 - Identity Platform initialized with the Google sign-in provider (using `GOOGLE_OAUTH_CLIENT_ID` and `GOOGLE_OAUTH_CLIENT_SECRET` when configured) and authorized domains including `localhost`, `<project-id>.firebaseapp.com`, `<project-id>.web.app`, and the deployed Cloud Run `run.app` hostname
+- A Cloud Storage backup bucket (`gs://${BACKUP_BUCKET}`, defaulting to `${GCP_PROJECT_ID}-${SERVICE_NAME}-backups`) in `GCP_REGION` (`STANDARD` class, uniform bucket-level access, public access prevention) with a 30-day (`BACKUP_RETENTION_DAYS`) object lifecycle deletion rule
+- Two Cloud Scheduler jobs (2 of the 3 free jobs per billing account): `${SERVICE_NAME}-tick` (hourly OIDC-authenticated `POST /internal/tick` for day rollover) and `${SERVICE_NAME}-backup` (nightly 03:00 `TZ_DEFAULT` direct Firestore export to `gs://${BACKUP_BUCKET}/nightly` with no app code involved)
 - An optional monthly USD budget alert (50%, 90%, 100% current spend + 100% forecasted spend) scoped to the project when `BILLING_ACCOUNT_ID` is set
 
 When deployment finishes, `make deploy` prints the `run.app` URL, `/healthz` URL, and the OAuth redirect URIs (`https://<project-id>.firebaseapp.com/__/auth/handler` and `<your-app-url>/__/auth/handler`). Add `<your-app-url>/__/auth/handler` to your Web OAuth client's **Authorized redirect URIs** in Google Cloud Console (step 2b), then verify the health endpoint:

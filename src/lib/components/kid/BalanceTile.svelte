@@ -16,7 +16,7 @@
 >
   <div>
     <p class="text-xs font-semibold tracking-wide text-accent-strong uppercase">Balance</p>
-    <p class="mt-1.5 text-3xl font-extrabold tracking-tight text-ink">
+    <p class="mt-1.5 font-display text-3xl font-extrabold tracking-tight text-ink">
       <CountUpAmount cents={balanceTile.balanceCents} />
     </p>
   </div>

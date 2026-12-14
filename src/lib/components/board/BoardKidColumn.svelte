@@ -54,7 +54,9 @@
       <div class="flex min-w-0 items-center gap-3">
         <MemberAvatar avatar={kid.avatar} color={kid.color} size="lg" solid />
         <div class="min-w-0">
-          <h2 class="truncate text-xl font-extrabold tracking-tight text-ink">{kid.name}</h2>
+          <h2 class="truncate font-display text-xl font-extrabold tracking-tight text-ink">
+            {kid.name}
+          </h2>
           <div class="mt-1 flex flex-wrap items-center gap-1.5">
             <span
               data-testid="board-kid-belt"
@@ -115,7 +117,7 @@
             class="text-accent transition-[stroke-dashoffset] duration-300 ease-out motion-reduce:transition-none"
           />
         </svg>
-        <span class="absolute text-xs font-extrabold text-ink tabular-nums">
+        <span class="absolute font-display text-xs font-extrabold text-ink tabular-nums">
           {kid.todayProgress.doneCount}/{kid.todayProgress.dueCount}
         </span>
       </div>
@@ -124,7 +126,7 @@
         <p class="text-[11px] font-semibold tracking-wide text-ink-muted uppercase">Balance</p>
         <p
           data-testid="board-kid-balance"
-          class="truncate text-2xl font-extrabold tracking-tight text-ink tabular-nums"
+          class="truncate font-display text-2xl font-extrabold tracking-tight text-ink tabular-nums"
         >
           {formatUsdCents(kid.balanceCents)}
         </p>

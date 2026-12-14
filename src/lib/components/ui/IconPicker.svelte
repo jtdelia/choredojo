@@ -63,7 +63,10 @@
 
 <fieldset class="space-y-3">
   <div class="flex items-center justify-between gap-3">
-    <legend class="text-sm font-medium text-ink">{label}</legend>
+    <legend class="text-sm font-medium text-ink">
+      {label}
+      <span class="ml-1 text-xs font-normal text-ink-muted tabular-nums">({options.length})</span>
+    </legend>
     <span
       class="inline-flex items-center gap-2 rounded-full border border-border bg-surface-subtle px-2.5 py-1 text-xs font-semibold text-ink-secondary"
     >
@@ -76,32 +79,37 @@
     <input type="hidden" {name} {value} />
   {/if}
 
-  <RadioGroup.Root
-    value={selectedSvgId}
-    onValueChange={handleSvgChange}
-    aria-label={`${label} curated icons`}
-    class="grid grid-cols-4 gap-2 sm:grid-cols-6"
+  <div
+    data-testid="icon-picker-grid-scroll"
+    class="max-h-[248px] overflow-y-auto overscroll-contain rounded-xl border border-border bg-canvas/50 p-2"
   >
-    {#each options as option (option.id)}
-      {@const selected = selectedSvgId === option.id}
-      <RadioGroup.Item
-        id={`${idPrefix}-svg-${option.id}`}
-        value={option.id}
-        aria-label={option.label}
-        title={option.label}
-        class={`flex min-h-[48px] min-w-[44px] flex-col items-center justify-center gap-1 rounded-xl border px-1.5 py-1.5 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent ${
-          selected
-            ? 'border-accent bg-accent-soft text-accent-strong ring-1 ring-accent'
-            : 'border-border bg-canvas text-ink-secondary hover:bg-surface-subtle hover:text-ink'
-        }`}
-      >
-        <ChoreIcon icon={option.id} {options} size="md" />
-        <span class="max-w-full truncate text-[10px] leading-tight font-medium">
-          {option.label}
-        </span>
-      </RadioGroup.Item>
-    {/each}
-  </RadioGroup.Root>
+    <RadioGroup.Root
+      value={selectedSvgId}
+      onValueChange={handleSvgChange}
+      aria-label={`${label} curated icons`}
+      class="grid grid-cols-4 gap-2 sm:grid-cols-5"
+    >
+      {#each options as option (option.id)}
+        {@const selected = selectedSvgId === option.id}
+        <RadioGroup.Item
+          id={`${idPrefix}-svg-${option.id}`}
+          value={option.id}
+          aria-label={option.label}
+          title={option.label}
+          class={`flex min-h-[52px] min-w-[44px] flex-col items-center justify-center gap-1 rounded-xl border px-1.5 py-1.5 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent ${
+            selected
+              ? 'border-accent bg-accent-soft text-accent-strong ring-1 ring-accent'
+              : 'border-border bg-surface text-ink-secondary hover:bg-surface-subtle hover:text-ink'
+          }`}
+        >
+          <ChoreIcon icon={option.id} {options} size="md" />
+          <span class="max-w-full truncate text-[10px] leading-tight font-medium">
+            {option.label}
+          </span>
+        </RadioGroup.Item>
+      {/each}
+    </RadioGroup.Root>
+  </div>
 
   <div class="space-y-2 rounded-xl border border-border bg-canvas/70 p-3">
     <div class="flex items-center justify-between gap-2">

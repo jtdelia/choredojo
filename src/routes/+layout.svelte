@@ -1,15 +1,23 @@
 <script lang="ts">
   import '../app.css';
-  import { goto, invalidateAll } from '$app/navigation';
+  import { goto, invalidateAll, onNavigate } from '$app/navigation';
   import { resolve } from '$app/paths';
   import type { Pathname } from '$app/types';
   import { getBoardIdleTimeoutMs, startBoardIdleTimer } from '$lib/board-idle.svelte';
   import { startLiveUpdates, type LiveUpdatesController } from '$lib/live-updates.svelte';
+  import { runViewTransition } from '$lib/motion';
   import { lockBoardRequest, touchBoardActivityRequest } from '$lib/profile-actions';
   import type { LayoutData } from './$types';
   import type { Snippet } from 'svelte';
 
   let { data, children }: { data: LayoutData; children: Snippet } = $props();
+
+  onNavigate((navigation) => {
+    if (navigation.willUnload) {
+      return;
+    }
+    return runViewTransition(navigation.complete);
+  });
 
   let liveUpdatesController: LiveUpdatesController | null = null;
 

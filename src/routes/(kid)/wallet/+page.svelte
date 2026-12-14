@@ -3,6 +3,7 @@
   import AddGoalMoneySheet from '$lib/components/kid/AddGoalMoneySheet.svelte';
   import CashoutSheet from '$lib/components/kid/CashoutSheet.svelte';
   import GoalEditorSheet from '$lib/components/kid/GoalEditorSheet.svelte';
+  import GoalJarVisual from '$lib/components/kid/GoalJarVisual.svelte';
   import {
     formatLedgerKindLabel,
     formatLedgerPlaceLabel,
@@ -63,7 +64,7 @@
       class="rounded-2xl border border-accent/25 bg-surface p-5 shadow-sm"
     >
       <p class="text-xs font-semibold tracking-wide text-accent-strong uppercase">Balance</p>
-      <p class="mt-1 text-4xl font-extrabold tracking-tight text-ink">
+      <p class="mt-1 font-display text-4xl font-extrabold tracking-tight text-ink">
         <CountUpAmount cents={wallet.summary.balanceCents} />
       </p>
       <p class="mt-1 text-xs text-ink-secondary">Spendable, goals, and Vault combined</p>
@@ -74,7 +75,7 @@
           class="rounded-xl border border-border bg-surface-subtle/60 p-3.5"
         >
           <p class="text-xs font-semibold tracking-wide text-ink-muted uppercase">Available</p>
-          <p class="mt-1 text-xl font-bold tracking-tight text-ink tabular-nums">
+          <p class="mt-1 font-display text-xl font-bold tracking-tight text-ink tabular-nums">
             {formatUsdCents(wallet.summary.availableCents)}
           </p>
           {#if wallet.summary.pendingCashoutsCents > 0}
@@ -95,7 +96,7 @@
           class="rounded-xl border border-border bg-surface-subtle/60 p-3.5"
         >
           <p class="text-xs font-semibold tracking-wide text-ink-muted uppercase">Vault</p>
-          <p class="mt-1 text-xl font-bold tracking-tight text-ink tabular-nums">
+          <p class="mt-1 font-display text-xl font-bold tracking-tight text-ink tabular-nums">
             {formatUsdCents(wallet.summary.vaultCents)}
           </p>
           <p class="mt-1 text-xs text-ink-secondary tabular-nums">
@@ -190,37 +191,42 @@
               data-testid="wallet-goal-card"
               class="rounded-2xl border border-border bg-surface p-4 shadow-sm"
             >
-              <div class="flex items-baseline justify-between gap-2">
-                <p class="min-w-0 truncate text-base font-bold text-ink">{goal.name}</p>
-                <span class="shrink-0 text-xs font-semibold text-ink-secondary tabular-nums">
-                  {formatUsdCents(goal.balanceCents)} / {formatUsdCents(goal.targetCents)}
-                </span>
+              <div class="flex items-center gap-4">
+                <GoalJarVisual
+                  name={goal.name}
+                  balanceCents={goal.balanceCents}
+                  targetCents={goal.targetCents}
+                  size="md"
+                />
+
+                <div class="min-w-0 flex-1 space-y-1.5">
+                  <div class="flex items-baseline justify-between gap-2">
+                    <p class="min-w-0 truncate text-base font-bold text-ink">{goal.name}</p>
+                    <span
+                      class="shrink-0 rounded-full bg-accent-soft px-2 py-0.5 font-display text-xs font-bold text-accent-strong tabular-nums"
+                    >
+                      {goal.progressPct}%
+                    </span>
+                  </div>
+
+                  <p
+                    class="font-display text-lg font-extrabold tracking-tight text-ink tabular-nums"
+                  >
+                    {formatUsdCents(goal.balanceCents)}
+                    <span class="text-xs font-semibold text-ink-secondary">
+                      / {formatUsdCents(goal.targetCents)}
+                    </span>
+                  </p>
+
+                  <p class="text-xs font-medium text-ink-secondary tabular-nums">
+                    {goal.reached
+                      ? 'Target reached!'
+                      : `${formatUsdCents(goal.remainingCents)} to go`}
+                  </p>
+                </div>
               </div>
 
-              <div
-                role="progressbar"
-                aria-label={`Progress toward ${goal.name}`}
-                aria-valuemin={0}
-                aria-valuemax={100}
-                aria-valuenow={goal.progressPct}
-                class="mt-2.5 h-2.5 w-full overflow-hidden rounded-full bg-surface-subtle"
-              >
-                <div
-                  style:width={`${goal.progressPct}%`}
-                  class="h-full rounded-full bg-accent transition-[width] duration-300 ease-out motion-reduce:transition-none"
-                ></div>
-              </div>
-
-              <div class="mt-2 flex items-center justify-between gap-2 text-xs tabular-nums">
-                <span class="font-medium text-ink-secondary">
-                  {goal.reached
-                    ? 'Target reached!'
-                    : `${formatUsdCents(goal.remainingCents)} to go`}
-                </span>
-                <span class="font-semibold text-accent-strong">{goal.progressPct}%</span>
-              </div>
-
-              <div class="mt-3 flex flex-wrap items-center gap-2">
+              <div class="mt-3.5 flex flex-wrap items-center gap-2">
                 <button
                   type="button"
                   onclick={() => openAddMoney(goal)}

@@ -129,7 +129,7 @@
           <p class="text-xs font-semibold tracking-wide text-ink-secondary uppercase">
             Balance updated
           </p>
-          <p class="mt-1 text-3xl font-extrabold text-ink">
+          <p class="mt-1 font-display text-3xl font-extrabold text-ink">
             <CountUpAmount fromCents={oldBalanceCents} cents={newBalanceCents} />
           </p>
           <p class="mt-1 text-xs font-medium text-ink-secondary tabular-nums">

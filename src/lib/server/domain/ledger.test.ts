@@ -9,6 +9,9 @@ import {
   makeCashoutVaultLedgerId,
   makeCompletionLedgerId,
   makeGoalDepositLedgerIds,
+  makeGoalPayoutLedgerId,
+  makeGoalToGoalTransferLedgerIds,
+  makeGoalToVaultTransferLedgerIds,
   makeParentAdjustmentLedgerId,
   makePenaltyLedgerId,
   makeRequestLedgerId,
@@ -34,6 +37,15 @@ describe('ledger idempotency keys and balance calculation (Spec §§3.6, 5.1)', 
       spendableId: 'goal_deposit_dep-99_spendable',
       goalId: 'goal_deposit_dep-99_goal'
     });
+    expect(makeGoalToGoalTransferLedgerIds('tr-42')).toEqual({
+      sourceGoalId: 'goal_transfer_tr-42_out',
+      targetGoalId: 'goal_transfer_tr-42_in'
+    });
+    expect(makeGoalToVaultTransferLedgerIds('tr-43')).toEqual({
+      goalId: 'goal_to_vault_tr-43_out',
+      vaultId: 'goal_to_vault_tr-43_vault'
+    });
+    expect(makeGoalPayoutLedgerId('po-7')).toBe('goal_payout_po-7');
     expect(makeCashoutSpendableLedgerId('co-99')).toBe('cashout_co-99_spendable');
     expect(makeCashoutVaultLedgerId('co-99')).toBe('cashout_co-99_vault');
     expect(makeVaultReleaseOutLedgerId('op-1')).toBe('vault_release_op-1_out');
@@ -51,6 +63,12 @@ describe('ledger idempotency keys and balance calculation (Spec §§3.6, 5.1)', 
     expect(() => makeRequestLedgerId('')).toThrow(RangeError);
     expect(() => makeGoalDepositLedgerIds('')).toThrow(RangeError);
     expect(() => makeGoalDepositLedgerIds('bad/id')).toThrow(RangeError);
+    expect(() => makeGoalToGoalTransferLedgerIds('   ')).toThrow(RangeError);
+    expect(() => makeGoalToGoalTransferLedgerIds('bad/id')).toThrow(RangeError);
+    expect(() => makeGoalToVaultTransferLedgerIds('')).toThrow(RangeError);
+    expect(() => makeGoalToVaultTransferLedgerIds('bad/id')).toThrow(RangeError);
+    expect(() => makeGoalPayoutLedgerId('  ')).toThrow(RangeError);
+    expect(() => makeGoalPayoutLedgerId('bad/id')).toThrow(RangeError);
     expect(() => makeCashoutSpendableLedgerId('  ')).toThrow(RangeError);
     expect(() => makeCashoutVaultLedgerId('')).toThrow(RangeError);
     expect(() => makeVaultReleaseOutLedgerId(' ')).toThrow(RangeError);

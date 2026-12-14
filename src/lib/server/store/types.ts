@@ -77,6 +77,10 @@ export type StoreErrorCode =
   | 'goal_archived'
   | 'goal_target_below_balance'
   | 'goal_already_reached'
+  | 'goal_same_target'
+  | 'goal_different_kid'
+  | 'insufficient_goal_balance'
+  | 'goal_empty'
   | 'insufficient_available'
   | 'cashout_not_found'
   | 'cashout_not_pending'
@@ -606,6 +610,60 @@ export interface DepositToGoalResult {
   goalLedgerEntry: LedgerEntryRecord;
 }
 
+export interface MoveGoalMoneyToGoalStoreInput {
+  sourceGoalId: string;
+  targetGoalId: string;
+  amountCents: number;
+  by: string;
+  at: string;
+  transferId?: string;
+  note?: string;
+}
+
+export interface MoveGoalMoneyToGoalStoreResult {
+  sourceGoal: GoalRecord;
+  targetGoal: GoalRecord;
+  sourceLedgerEntry: LedgerEntryRecord;
+  targetLedgerEntry: LedgerEntryRecord;
+}
+
+export interface MoveGoalMoneyToVaultStoreInput {
+  goalId: string;
+  amountCents: number;
+  by: string;
+  at: string;
+  transferId?: string;
+  note?: string;
+}
+
+export interface MoveGoalMoneyToVaultStoreResult {
+  goal: GoalRecord;
+  member: MemberRecord;
+  goalLedgerEntry: LedgerEntryRecord;
+  vaultLedgerEntry: LedgerEntryRecord;
+}
+
+export interface PayoutGoalStoreInput {
+  goalId: string;
+  archiveAfter?: boolean;
+  by: string;
+  at: string;
+  payoutId?: string;
+  note?: string;
+}
+
+export interface PayoutGoalStoreResult {
+  goal: GoalRecord;
+  paidOutCents: number;
+  ledgerEntry: LedgerEntryRecord;
+}
+
+export interface ArchiveGoalStoreInput {
+  goalId: string;
+  by: string;
+  archivedAt: string;
+}
+
 export interface RequestCashoutInput {
   id?: string;
   kidId: string;
@@ -904,6 +962,14 @@ export interface FamilyStore {
   createGoal(input: CreateGoalInput): Promise<GoalRecord>;
   updateGoal(input: UpdateGoalInput): Promise<GoalRecord>;
   depositToGoal(input: DepositToGoalInput): Promise<DepositToGoalResult>;
+  moveGoalMoneyToGoal(
+    input: MoveGoalMoneyToGoalStoreInput
+  ): Promise<MoveGoalMoneyToGoalStoreResult>;
+  moveGoalMoneyToVault(
+    input: MoveGoalMoneyToVaultStoreInput
+  ): Promise<MoveGoalMoneyToVaultStoreResult>;
+  payoutGoal(input: PayoutGoalStoreInput): Promise<PayoutGoalStoreResult>;
+  archiveGoal(input: ArchiveGoalStoreInput): Promise<GoalRecord>;
 
   // Ledger, goals & cashouts
   listLedgerEntries(options?: ListLedgerEntriesOptions): Promise<LedgerEntryRecord[]>;

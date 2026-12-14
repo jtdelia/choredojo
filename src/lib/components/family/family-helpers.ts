@@ -19,6 +19,7 @@ export const MIN_CASHOUT_MAX_CENTS = 100_000;
 export const MIN_CASHOUT_PRESET_CENTS = [0, 100, 500, 1000] as const;
 export const MANUAL_ADJUSTMENT_MAX_CENTS = 100_000;
 export const ADJUSTMENT_NOTE_MAX_LENGTH = 200;
+export const GOAL_TARGET_MAX_CENTS = 1_000_000;
 
 export const ALLOWANCE_WEEKDAY_OPTIONS: readonly {
   readonly day: ClientWeekday;
@@ -63,6 +64,15 @@ export interface FamilyMemberView {
   allowNegative: boolean;
   spendableCents: number;
   vaultCents: number;
+  archivedAt?: string;
+}
+
+export interface FamilyGoalView {
+  id: string;
+  kidId: string;
+  name: string;
+  targetCents: number;
+  balanceCents: number;
   archivedAt?: string;
 }
 

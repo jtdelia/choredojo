@@ -5,11 +5,13 @@ import {
   cloneDefaultBeltLadder,
   DEFAULT_ACCENT_COLOR,
   isValidBeltId,
+  isValidWeekday,
   normalizeEmail,
   parseLocalDay,
   type AccentColorId,
   type BeltId,
   type BeltStep,
+  type CashoutStatus,
   type ChoreMode,
   type ChoreRepeat,
   type CompletionStatus,
@@ -24,6 +26,7 @@ import {
   FAMILY_DOC_PATH,
   StoreError,
   type ApprovalCelebrationPayload,
+  type CashoutRecord,
   type CelebrationKind,
   type CelebrationRecord,
   type ChoreRecord,
@@ -143,6 +146,28 @@ export function serializeFamilyRecord(record: FamilyRecord): Record<string, unkn
   return doc;
 }
 
+export function normalizeMemberAllowance(
+  raw: MemberAllowance | Record<string, unknown> | null | undefined
+): MemberAllowance {
+  if (!raw || typeof raw !== 'object') {
+    return { cents: 0 };
+  }
+  const candidate = raw as { cents?: unknown; payday?: unknown };
+  const cents =
+    typeof candidate.cents === 'number' &&
+    Number.isSafeInteger(candidate.cents) &&
+    candidate.cents > 0
+      ? candidate.cents
+      : 0;
+  if (cents === 0) {
+    return { cents: 0 };
+  }
+  if (isValidWeekday(candidate.payday)) {
+    return { cents, payday: candidate.payday };
+  }
+  return { cents };
+}
+
 export function parseMemberRecord(id: string, data: Record<string, unknown>): MemberRecord {
   const role = data.role;
   if (role !== 'parent' && role !== 'kid') {
@@ -166,21 +191,9 @@ export function parseMemberRecord(id: string, data: Record<string, unknown>): Me
   const pinLockedPermanent = data.pinLockedPermanent === true;
   const celebrationsOn = data.celebrationsOn !== false;
 
-  const rawAllowance = (data.allowance ?? {}) as Record<string, unknown>;
-  const allowance: MemberAllowance = {
-    cents:
-      typeof rawAllowance.cents === 'number' && Number.isSafeInteger(rawAllowance.cents)
-        ? rawAllowance.cents
-        : 0
-  };
-  if (
-    typeof rawAllowance.payday === 'number' &&
-    Number.isInteger(rawAllowance.payday) &&
-    rawAllowance.payday >= 0 &&
-    rawAllowance.payday <= 6
-  ) {
-    allowance.payday = rawAllowance.payday as Weekday;
-  }
+  const allowance = normalizeMemberAllowance(
+    data.allowance as Record<string, unknown> | null | undefined
+  );
 
   const rawStreak = (data.streak ?? {}) as Record<string, unknown>;
   const streak = {
@@ -260,12 +273,7 @@ export function parseMemberRecord(id: string, data: Record<string, unknown>): Me
 }
 
 export function buildNewMemberRecord(id: string, input: CreateMemberInput): MemberRecord {
-  const allowance: MemberAllowance = {
-    cents: input.allowance?.cents ?? 0
-  };
-  if (input.allowance?.payday !== undefined) {
-    allowance.payday = input.allowance.payday;
-  }
+  const allowance = normalizeMemberAllowance(input.allowance);
 
   const record: MemberRecord = {
     id,
@@ -303,9 +311,10 @@ export function buildNewMemberRecord(id: string, input: CreateMemberInput): Memb
 }
 
 export function serializeMemberRecord(record: MemberRecord): Record<string, unknown> {
-  const allowance: Record<string, unknown> = { cents: record.allowance.cents };
-  if (record.allowance.payday !== undefined) {
-    allowance.payday = record.allowance.payday;
+  const normalizedAllowance = normalizeMemberAllowance(record.allowance);
+  const allowance: Record<string, unknown> = { cents: normalizedAllowance.cents };
+  if (normalizedAllowance.payday !== undefined) {
+    allowance.payday = normalizedAllowance.payday;
   }
 
   const doc: Record<string, unknown> = {
@@ -681,6 +690,83 @@ export function parseGoalRecord(id: string, data: Record<string, unknown>): Goal
     record.archivedAt = data.archivedAt;
   }
   return record;
+}
+
+const VALID_CASHOUT_STATUSES = new Set<CashoutStatus>([
+  'pending',
+  'approved',
+  'denied',
+  'cancelled'
+]);
+
+export function parseCashoutRecord(id: string, data: Record<string, unknown>): CashoutRecord {
+  if (typeof data.kidId !== 'string' || data.kidId.trim() === '') {
+    throw new StoreError('invalid_document', `Invalid cashouts/${id}: "kidId" is required.`);
+  }
+  if (
+    typeof data.amountCents !== 'number' ||
+    !Number.isSafeInteger(data.amountCents) ||
+    data.amountCents <= 0
+  ) {
+    throw new StoreError(
+      'invalid_document',
+      `Invalid cashouts/${id}: "amountCents" must be a positive safe integer.`
+    );
+  }
+  const vaultShareCents =
+    data.vaultShareCents === undefined
+      ? 0
+      : typeof data.vaultShareCents === 'number' &&
+          Number.isSafeInteger(data.vaultShareCents) &&
+          data.vaultShareCents >= 0
+        ? data.vaultShareCents
+        : null;
+  if (vaultShareCents === null) {
+    throw new StoreError(
+      'invalid_document',
+      `Invalid cashouts/${id}: "vaultShareCents" must be a non-negative safe integer.`
+    );
+  }
+  const rawStatus = data.status;
+  if (typeof rawStatus !== 'string' || !VALID_CASHOUT_STATUSES.has(rawStatus as CashoutStatus)) {
+    throw new StoreError(
+      'invalid_document',
+      `Invalid cashouts/${id}: "status" must be pending, approved, denied, or cancelled.`
+    );
+  }
+
+  const record: CashoutRecord = {
+    id,
+    kidId: data.kidId,
+    amountCents: data.amountCents,
+    vaultShareCents,
+    status: rawStatus as CashoutStatus,
+    createdAt: typeof data.createdAt === 'string' ? data.createdAt : ''
+  };
+  if (typeof data.decidedAt === 'string' && data.decidedAt !== '') {
+    record.decidedAt = data.decidedAt;
+  }
+  if (typeof data.decidedBy === 'string' && data.decidedBy !== '') {
+    record.decidedBy = data.decidedBy;
+  }
+  return record;
+}
+
+export function serializeCashoutRecord(record: CashoutRecord): Record<string, unknown> {
+  const doc: Record<string, unknown> = {
+    kidId: record.kidId,
+    amountCents: record.amountCents,
+    vaultShareCents: record.vaultShareCents,
+    status: record.status,
+    createdAt: record.createdAt
+  };
+  if (record.decidedAt !== undefined) {
+    doc.decidedAt = record.decidedAt;
+  }
+  if (record.decidedBy !== undefined) {
+    doc.decidedBy = record.decidedBy;
+  }
+  return doc;
 }
 
 export function parseCelebrationRecord(

@@ -12,6 +12,7 @@ import {
 } from '$lib/server/domain';
 import {
   buildNewMemberRecord,
+  normalizeMemberAllowance,
   parseChoreRecord,
   parseMemberRecord,
   parseSessionRecord,
@@ -209,7 +210,9 @@ export function createMemberStore(ctx: StoreContext): MemberStoreMethods {
         } else if (patch.archivedAt !== undefined) {
           updated.archivedAt = patch.archivedAt;
         }
-        if (patch.allowance !== undefined) updated.allowance = { ...patch.allowance };
+        if (patch.allowance !== undefined) {
+          updated.allowance = normalizeMemberAllowance(patch.allowance);
+        }
         if (patch.vaultPct !== undefined) updated.vaultPct = patch.vaultPct;
         if (patch.minCashoutCents !== undefined) updated.minCashoutCents = patch.minCashoutCents;
         if (patch.allowNegative !== undefined) updated.allowNegative = patch.allowNegative;

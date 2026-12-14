@@ -48,6 +48,15 @@ import {
   type ParentKidHabitsView
 } from './habits-service';
 import {
+  createWalletMethods,
+  type KidWalletGoalItemView,
+  type KidWalletLedgerEntryView,
+  type KidWalletPendingCashoutView,
+  type KidWalletSummaryView,
+  type KidWalletView,
+  type WalletServiceMethods
+} from './wallet-service';
+import {
   createGoogleIdTokenVerifier,
   generateDeviceLinkCode,
   generateSessionToken,
@@ -64,6 +73,7 @@ import {
 } from './auth';
 import {
   addLocalDays as shiftLocalDays,
+  ALLOWANCE_MAX_CENTS,
   assertValidAccentColor,
   assertValidAvatar,
   assertValidBeltLadder,
@@ -87,7 +97,9 @@ import {
   resetPinLockout,
   resolveTimeZone,
   toLocalDay,
+  validateAllowanceInput,
   type AccentColorId,
+  type AllowanceInput,
   type BeltId,
   type BeltStep,
   type Clock,
@@ -397,6 +409,9 @@ export interface UpdateMemberInput {
   allowNegative?: boolean;
 }
 
+export type UpdateKidAllowanceInput = AllowanceInput;
+export { ALLOWANCE_MAX_CENTS };
+
 export type SanitizedExportedMember = Omit<MemberRecord, 'pinHash'>;
 export type SanitizedExportedSession = Omit<SessionRecord, 'tokenHash'>;
 export type SanitizedExportedDeviceLink = Omit<DeviceLinkRecord, 'codeHash'>;
@@ -534,10 +549,17 @@ export type {
   ParentHabitsViewOptions,
   ParentKidHabitsView,
   PendingApprovalsCount,
-  UpdateChoreInput
+  UpdateChoreInput,
+  KidWalletGoalItemView,
+  KidWalletLedgerEntryView,
+  KidWalletPendingCashoutView,
+  KidWalletSummaryView,
+  KidWalletView,
+  WalletServiceMethods
 };
 
-export interface FamilyService extends CoreLoopServiceMethods, HabitsServiceMethods {
+export interface FamilyService
+  extends CoreLoopServiceMethods, HabitsServiceMethods, WalletServiceMethods {
   getFamilyStatus(): Promise<FamilyStatus>;
   getRevision(): Promise<FamilyRevision>;
   addLocalDays(day: LocalDay, deltaDays: number): LocalDay;
@@ -561,6 +583,11 @@ export interface FamilyService extends CoreLoopServiceMethods, HabitsServiceMeth
     session: SessionContext | null | undefined,
     memberId: string,
     input: UpdateMemberInput
+  ): Promise<MemberView>;
+  updateKidAllowance(
+    session: SessionContext | null | undefined,
+    kidId: string,
+    input: UpdateKidAllowanceInput
   ): Promise<MemberView>;
   archiveKid(session: SessionContext | null | undefined, kidId: string): Promise<MemberView>;
   permanentlyDeleteArchivedKid(
@@ -875,7 +902,10 @@ function toMemberView(record: MemberRecord, now: Date): MemberView {
       now
     ),
     celebrationsOn: record.celebrationsOn,
-    allowance: { ...record.allowance },
+    allowance:
+      record.allowance.cents > 0 && record.allowance.payday !== undefined
+        ? { cents: record.allowance.cents, payday: record.allowance.payday }
+        : { cents: 0 },
     vaultPct: record.vaultPct,
     minCashoutCents: record.minCashoutCents,
     allowNegative: record.allowNegative,
@@ -1158,9 +1188,19 @@ export function createFamilyService(deps: FamilyServiceDependencies): FamilyServ
     toMemberView
   });
 
+  const wallet = createWalletMethods({
+    store: deps.store,
+    clock: deps.clock,
+    createError: (code, message) => new FamilyServiceError(code, message),
+    requireStoreMethod: (method) => requireStoreMethod(deps.store, method),
+    requireActiveKidAccess,
+    tryParentAccess
+  });
+
   return {
     ...coreLoop,
     ...habits,
+    ...wallet,
     async getFamilyStatus(): Promise<FamilyStatus> {
       const family = await deps.store.getFamily();
       const now = deps.clock.now();
@@ -1819,6 +1859,61 @@ export function createFamilyService(deps: FamilyServiceDependencies): FamilyServ
       const updateMember = requireStoreMethod(deps.store, 'updateMember');
       try {
         const updated = await updateMember(trimmedId, patch);
+        return toMemberView(updated, now);
+      } catch (error) {
+        if (error instanceof StoreError) {
+          if (error.code === 'member_not_found') {
+            throw new FamilyServiceError('not_found', error.message);
+          }
+          if (error.code === 'family_not_found') {
+            throw new FamilyServiceError('setup_required', error.message);
+          }
+        }
+        throw error;
+      }
+    },
+
+    async updateKidAllowance(
+      session: SessionContext | null | undefined,
+      kidId: string,
+      input: UpdateKidAllowanceInput
+    ): Promise<MemberView> {
+      const now = deps.clock.now();
+      await requireParentAccess(session, now);
+
+      const trimmedId = typeof kidId === 'string' ? kidId.trim() : '';
+      if (trimmedId.length === 0) {
+        throw new FamilyServiceError('validation_error', 'Kid ID is required.');
+      }
+
+      let allowance: MemberAllowance;
+      try {
+        allowance = validateAllowanceInput(input);
+      } catch (error) {
+        throw new FamilyServiceError(
+          'validation_error',
+          error instanceof Error ? error.message : 'Invalid allowance settings.'
+        );
+      }
+
+      const getMember = requireStoreMethod(deps.store, 'getMember');
+      const existing = await getMember(trimmedId);
+      if (!existing) {
+        throw new FamilyServiceError('not_found', `Kid "${trimmedId}" does not exist.`);
+      }
+      if (existing.role !== 'kid') {
+        throw new FamilyServiceError(
+          'validation_error',
+          'Allowance can only be configured for a kid.'
+        );
+      }
+      if (existing.archivedAt !== undefined) {
+        throw new FamilyServiceError('conflict', 'Cannot update allowance for an archived kid.');
+      }
+
+      const updateMember = requireStoreMethod(deps.store, 'updateMember');
+      try {
+        const updated = await updateMember(trimmedId, { allowance });
         return toMemberView(updated, now);
       } catch (error) {
         if (error instanceof StoreError) {

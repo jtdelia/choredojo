@@ -1,3 +1,11 @@
+export {
+  ALLOWANCE_MAX_CENTS,
+  ALLOWANCE_MIN_POSITIVE_CENTS,
+  isValidWeekday,
+  validateAllowanceInput,
+  type AllowanceInput,
+  type ValidatedAllowance
+} from './allowance';
 export { isParentEmailAllowed, normalizeEmail, parseParentEmails } from './allowlist';
 export {
   ACCENT_COLOR_IDS,
@@ -51,10 +59,12 @@ export {
   type ValidatedHabitFields
 } from './habits';
 export {
+  computeKidAvailableCents,
   computeKidTotalBalanceCents,
   makeCompletionLedgerId,
   makeRequestLedgerId,
   reconcileFamilyLedgers,
+  type CashoutStatus,
   type GoalBalanceLike,
   type LedgerDiscrepancy,
   type LedgerEntryKind,

@@ -9,6 +9,7 @@ import type {
   LedgerEntryKind,
   LedgerPlace,
   LocalDay,
+  ManualAdjustmentDirection,
   MemberRole,
   PendingChoreAssignment,
   PinLockoutState,
@@ -76,6 +77,8 @@ export type StoreErrorCode =
   | 'cashout_below_minimum'
   | 'cashout_exceeds_available'
   | 'ledger_entry_already_exists'
+  | 'insufficient_vault_balance'
+  | 'negative_balance_not_allowed'
   | 'session_not_found'
   | 'device_link_already_exists'
   | 'device_link_not_found'
@@ -622,6 +625,57 @@ export interface DenyCashoutInput {
   decidedAt: string;
 }
 
+export interface UpdateKidMoneyRulesInput {
+  kidId: string;
+  vaultPct: number;
+  minCashoutCents: number;
+  allowNegative: boolean;
+}
+
+export interface ReleaseVaultToSpendableInput {
+  kidId: string;
+  amountCents: number;
+  by: string;
+  at: string;
+  operationId?: string;
+  note?: string;
+}
+
+export interface ReleaseVaultToSpendableResult {
+  member: MemberRecord;
+  vaultOutEntry: LedgerEntryRecord;
+  spendableInEntry: LedgerEntryRecord;
+}
+
+export interface PayoutVaultInput {
+  kidId: string;
+  amountCents: number;
+  by: string;
+  at: string;
+  operationId?: string;
+  note?: string;
+}
+
+export interface PayoutVaultResult {
+  member: MemberRecord;
+  ledgerEntry: LedgerEntryRecord;
+}
+
+export interface ApplyManualAdjustmentInput {
+  kidId: string;
+  direction: ManualAdjustmentDirection;
+  amountCents: number;
+  note: string;
+  by: string;
+  at: string;
+  operationId?: string;
+}
+
+export interface ApplyManualAdjustmentResult {
+  member: MemberRecord;
+  ledgerEntry: LedgerEntryRecord;
+}
+
 export interface CreateHabitInput {
   id?: string;
   name: string;
@@ -786,6 +840,14 @@ export interface FamilyStore {
   requestCashout(input: RequestCashoutInput): Promise<CashoutRecord>;
   approveCashout(input: ApproveCashoutInput): Promise<ApproveCashoutResult>;
   denyCashout(input: DenyCashoutInput): Promise<CashoutRecord>;
+
+  // Parent money rules, Vault actions & manual adjustments
+  updateKidMoneyRules(input: UpdateKidMoneyRulesInput): Promise<MemberRecord>;
+  releaseVaultToSpendable(
+    input: ReleaseVaultToSpendableInput
+  ): Promise<ReleaseVaultToSpendableResult>;
+  payoutVault(input: PayoutVaultInput): Promise<PayoutVaultResult>;
+  applyManualAdjustment(input: ApplyManualAdjustmentInput): Promise<ApplyManualAdjustmentResult>;
 
   // Sessions
   createSession(input: CreateSessionInput): Promise<SessionRecord>;

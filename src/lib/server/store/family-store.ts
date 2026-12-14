@@ -11,11 +11,14 @@ import { createGoalStore } from './goal-store';
 import { createHabitStore } from './habit-store';
 import { createLedgerStore } from './ledger-store';
 import { createMemberStore } from './member-store';
+import { createMoneyAdminStore } from './money-admin-store';
 import { createRequestStore } from './request-store';
 import type { FamilyStore } from './types';
 
 export { COLLECTIONS, FAMILY_DOC_PATH, StoreError } from './types';
 export type {
+  ApplyManualAdjustmentInput,
+  ApplyManualAdjustmentResult,
   ApprovalCelebrationPayload,
   ApproveCashoutInput,
   ApproveCashoutResult,
@@ -62,10 +65,14 @@ export type {
   MemberAllowance,
   MemberRecord,
   MemberStreak,
+  PayoutVaultInput,
+  PayoutVaultResult,
   RateLimitConsumeResult,
   RedeemDeviceLinkInput,
   RedeemDeviceLinkResult,
   RejectRequestInput,
+  ReleaseVaultToSpendableInput,
+  ReleaseVaultToSpendableResult,
   RequestCashoutInput,
   RequestRecord,
   SendBackCompletionInput,
@@ -80,6 +87,7 @@ export type {
   UpdateChorePatch,
   UpdateFamilySettingsPatch,
   UpdateGoalInput,
+  UpdateKidMoneyRulesInput,
   UpdateMemberPatch,
   UpdateSessionPatch
 } from './types';
@@ -98,6 +106,7 @@ export function createFamilyStore(db?: Firestore): FamilyStore {
     ...createGoalStore(ctx),
     ...createLedgerStore(ctx),
     ...createCashoutStore(ctx),
+    ...createMoneyAdminStore(ctx),
     ...createAuthStore(ctx),
     ...createExportStore(ctx)
   };

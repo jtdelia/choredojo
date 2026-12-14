@@ -7,7 +7,11 @@ import {
   makeCashoutVaultLedgerId,
   makeCompletionLedgerId,
   makeGoalDepositLedgerIds,
+  makeParentAdjustmentLedgerId,
   makeRequestLedgerId,
+  makeVaultPayoutLedgerId,
+  makeVaultReleaseInLedgerId,
+  makeVaultReleaseOutLedgerId,
   reconcileFamilyLedgers,
   type GoalBalanceLike,
   type LedgerEntryLike,
@@ -15,7 +19,7 @@ import {
 } from './ledger';
 
 describe('ledger idempotency keys and balance calculation (Spec §§3.6, 5.1)', () => {
-  it('builds deterministic ledger document IDs for completions, requests, goal deposits, and cash-outs', () => {
+  it('builds deterministic ledger document IDs for completions, requests, goal deposits, cash-outs, Vault actions, and adjustments', () => {
     expect(makeCompletionLedgerId('chore-1_kid-1_2026-06-15')).toBe(
       'completion_chore-1_kid-1_2026-06-15'
     );
@@ -29,6 +33,10 @@ describe('ledger idempotency keys and balance calculation (Spec §§3.6, 5.1)', 
     });
     expect(makeCashoutSpendableLedgerId('co-99')).toBe('cashout_co-99_spendable');
     expect(makeCashoutVaultLedgerId('co-99')).toBe('cashout_co-99_vault');
+    expect(makeVaultReleaseOutLedgerId('op-1')).toBe('vault_release_op-1_out');
+    expect(makeVaultReleaseInLedgerId('op-1')).toBe('vault_release_op-1_in');
+    expect(makeVaultPayoutLedgerId('op-2')).toBe('vault_payout_op-2');
+    expect(makeParentAdjustmentLedgerId('op-3')).toBe('adjustment_op-3');
 
     expect(() => makeCompletionLedgerId('  ')).toThrow(RangeError);
     expect(() => makeRequestLedgerId('')).toThrow(RangeError);
@@ -36,6 +44,10 @@ describe('ledger idempotency keys and balance calculation (Spec §§3.6, 5.1)', 
     expect(() => makeGoalDepositLedgerIds('bad/id')).toThrow(RangeError);
     expect(() => makeCashoutSpendableLedgerId('  ')).toThrow(RangeError);
     expect(() => makeCashoutVaultLedgerId('')).toThrow(RangeError);
+    expect(() => makeVaultReleaseOutLedgerId(' ')).toThrow(RangeError);
+    expect(() => makeVaultReleaseInLedgerId('')).toThrow(RangeError);
+    expect(() => makeVaultPayoutLedgerId('')).toThrow(RangeError);
+    expect(() => makeParentAdjustmentLedgerId('   ')).toThrow(RangeError);
   });
 
   it('computes cash-out Vault split rounded down to the cent with exact kid cash remainder', () => {

@@ -14,6 +14,12 @@ export const ALLOWANCE_MIN_POSITIVE_CENTS = 1;
 export const ALLOWANCE_MAX_CENTS = 100_000;
 export const ALLOWANCE_PRESET_CENTS = [100, 500, 1000, 2000] as const;
 
+export const VAULT_PCT_PRESETS = [0, 10, 20, 50] as const;
+export const MIN_CASHOUT_MAX_CENTS = 100_000;
+export const MIN_CASHOUT_PRESET_CENTS = [0, 100, 500, 1000] as const;
+export const MANUAL_ADJUSTMENT_MAX_CENTS = 100_000;
+export const ADJUSTMENT_NOTE_MAX_LENGTH = 200;
+
 export const ALLOWANCE_WEEKDAY_OPTIONS: readonly {
   readonly day: ClientWeekday;
   readonly label: string;
@@ -52,6 +58,11 @@ export interface FamilyMemberView {
   pinLockout: ClientPinLockout;
   celebrationsOn: boolean;
   allowance: ClientMemberAllowance;
+  vaultPct: number;
+  minCashoutCents: number;
+  allowNegative: boolean;
+  spendableCents: number;
+  vaultCents: number;
   archivedAt?: string;
 }
 
@@ -362,4 +373,107 @@ export function parsePaydayInput(
     return { ok: false, error: 'Choose a payday weekday (Monday–Sunday).' };
   }
   return { ok: true, payday: Number.parseInt(trimmed, 10) as ClientWeekday };
+}
+
+export function formatCentsForDollarInput(cents: number): string {
+  if (!Number.isSafeInteger(cents) || cents < 0) {
+    return '0.00';
+  }
+  const whole = Math.floor(cents / 100);
+  const rem = cents % 100;
+  return `${whole}.${String(rem).padStart(2, '0')}`;
+}
+
+export function formatMoneyRulesSummary(rules: {
+  vaultPct: number;
+  minCashoutCents: number;
+  allowNegative: boolean;
+}): string {
+  const parts = [
+    `Vault ${rules.vaultPct}%`,
+    rules.minCashoutCents > 0 ? `Min ${formatUsdCents(rules.minCashoutCents)}` : 'No min cash-out'
+  ];
+  if (rules.allowNegative) {
+    parts.push('Negative allowed');
+  }
+  return parts.join(' · ');
+}
+
+export function parseVaultPctInput(
+  raw: string
+): { ok: true; vaultPct: number } | { ok: false; error: string } {
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) {
+    return { ok: false, error: 'Vault share must be a whole percentage between 0% and 100%.' };
+  }
+  const value = Number.parseInt(trimmed, 10);
+  if (!Number.isSafeInteger(value) || value < 0 || value > 100) {
+    return { ok: false, error: 'Vault share must be a whole percentage between 0% and 100%.' };
+  }
+  return { ok: true, vaultPct: value };
+}
+
+export function parseMinCashoutDollarInput(
+  raw: string
+): { ok: true; cents: number } | { ok: false; error: string } {
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) {
+    return {
+      ok: false,
+      error: `Minimum cash-out is required ($0.00–${formatUsdCents(MIN_CASHOUT_MAX_CENTS)}).`
+    };
+  }
+  const match = ALLOWANCE_DOLLAR_PATTERN.exec(trimmed);
+  if (!match || (match[1] === undefined && match[2] === undefined)) {
+    return {
+      ok: false,
+      error: 'Minimum cash-out must be a valid dollar amount (for example 0.00 or 5.00).'
+    };
+  }
+  const wholePart = match[1] ? Number.parseInt(match[1], 10) : 0;
+  const fracPart = match[2] ? Number.parseInt(match[2].padEnd(2, '0'), 10) : 0;
+  if (!Number.isSafeInteger(wholePart) || !Number.isSafeInteger(fracPart)) {
+    return { ok: false, error: 'Minimum cash-out is out of range.' };
+  }
+  const cents = wholePart * 100 + fracPart;
+  if (cents < 0 || cents > MIN_CASHOUT_MAX_CENTS) {
+    return {
+      ok: false,
+      error: `Minimum cash-out must be between $0.00 and ${formatUsdCents(MIN_CASHOUT_MAX_CENTS)}.`
+    };
+  }
+  return { ok: true, cents };
+}
+
+export function parsePositiveDollarInput(
+  raw: string,
+  options: { label: string; maxCents?: number }
+): { ok: true; cents: number } | { ok: false; error: string } {
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) {
+    return { ok: false, error: `${options.label} is required.` };
+  }
+  const match = ALLOWANCE_DOLLAR_PATTERN.exec(trimmed);
+  if (!match || (match[1] === undefined && match[2] === undefined)) {
+    return {
+      ok: false,
+      error: `${options.label} must be a valid dollar amount (for example 2.50).`
+    };
+  }
+  const wholePart = match[1] ? Number.parseInt(match[1], 10) : 0;
+  const fracPart = match[2] ? Number.parseInt(match[2].padEnd(2, '0'), 10) : 0;
+  if (!Number.isSafeInteger(wholePart) || !Number.isSafeInteger(fracPart)) {
+    return { ok: false, error: `${options.label} is out of range.` };
+  }
+  const cents = wholePart * 100 + fracPart;
+  if (cents <= 0) {
+    return { ok: false, error: `${options.label} must be at least $0.01.` };
+  }
+  if (options.maxCents !== undefined && cents > options.maxCents) {
+    return {
+      ok: false,
+      error: `${options.label} must be ${formatUsdCents(options.maxCents)} or less.`
+    };
+  }
+  return { ok: true, cents };
 }

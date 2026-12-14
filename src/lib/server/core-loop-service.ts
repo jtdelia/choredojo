@@ -650,6 +650,8 @@ export function mapStoreError(
     case 'insufficient_available':
     case 'cashout_not_pending':
     case 'ledger_entry_already_exists':
+    case 'insufficient_vault_balance':
+    case 'negative_balance_not_allowed':
     case 'member_not_kid':
     case 'member_not_archived':
     case 'member_email_conflict':

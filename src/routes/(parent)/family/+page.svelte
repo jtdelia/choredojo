@@ -10,12 +10,15 @@
     BELT_META,
     describeDeviceSession,
     formatAllowanceSummary,
+    formatMoneyRulesSummary,
     formatPinStatus,
     formatTimestampInTimezone,
     type FamilyMemberView
   } from '$lib/components/family/family-helpers';
   import MemberFormDialog from '$lib/components/family/MemberFormDialog.svelte';
+  import MoneyRulesDialog from '$lib/components/family/MoneyRulesDialog.svelte';
   import MemberAvatar from '$lib/components/MemberAvatar.svelte';
+  import { formatUsdCents } from '$lib/components/ui';
   import type { ActionData, PageData } from './$types';
 
   let { data, form }: { data: PageData; form: ActionData } = $props();
@@ -29,6 +32,9 @@
 
   let allowanceDialogOpen = $state(false);
   let allowanceKid = $state<FamilyMemberView | null>(null);
+
+  let moneyDialogOpen = $state(false);
+  let moneyKidId = $state<string | null>(null);
 
   let bannerMessage = $state<string | null>(null);
   let bannerTone = $state<'success' | 'danger'>('success');
@@ -62,6 +68,9 @@
   let togglingCelebrationsMemberId = $state<string | null>(null);
 
   const activeKids = $derived(data.activeMembers.filter((member) => member.role === 'kid'));
+  const moneyKid = $derived(
+    moneyKidId ? (activeKids.find((kid) => kid.id === moneyKidId) ?? null) : null
+  );
 
   const membersById = $derived.by(() => {
     const map = new SvelteMap<string, { name: string; role: 'parent' | 'kid' }>();
@@ -134,6 +143,11 @@
   function openEditAllowance(kid: FamilyMemberView): void {
     allowanceKid = kid;
     allowanceDialogOpen = true;
+  }
+
+  function openMoneyRules(kid: FamilyMemberView): void {
+    moneyKidId = kid.id;
+    moneyDialogOpen = true;
   }
 
   function showSuccessBanner(message: string): void {
@@ -277,6 +291,34 @@
                     <span>Allowance:</span>
                     <span class="font-semibold">{allowanceLabel}</span>
                   </p>
+
+                  <p
+                    data-testid={`member-balances-${member.id}`}
+                    class={`inline-flex max-w-full items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium tabular-nums ${
+                      member.spendableCents < 0
+                        ? 'bg-status-danger-soft text-status-danger'
+                        : 'bg-surface-subtle text-ink-secondary'
+                    }`}
+                  >
+                    <span>
+                      Spendable <strong class="font-semibold"
+                        >{formatUsdCents(member.spendableCents)}</strong
+                      >
+                    </span>
+                    <span aria-hidden="true">·</span>
+                    <span>
+                      Vault <strong class="font-semibold"
+                        >{formatUsdCents(member.vaultCents)}</strong
+                      >
+                    </span>
+                  </p>
+
+                  <p
+                    data-testid={`member-money-rules-${member.id}`}
+                    class="inline-flex max-w-full items-center rounded-lg bg-surface-subtle px-2.5 py-1 text-xs font-medium text-ink-secondary tabular-nums"
+                  >
+                    {formatMoneyRulesSummary(member)}
+                  </p>
                 {/if}
               </div>
             </div>
@@ -337,6 +379,15 @@
                 class="inline-flex min-h-[44px] items-center justify-center rounded-xl border border-border-strong bg-surface px-3.5 py-2 text-sm font-semibold text-ink transition-colors hover:bg-surface-subtle focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
               >
                 Allowance
+              </button>
+
+              <button
+                type="button"
+                onclick={() => openMoneyRules(member)}
+                aria-label={`Money and Vault for ${member.name}`}
+                class="inline-flex min-h-[44px] items-center justify-center rounded-xl border border-border-strong bg-surface px-3.5 py-2 text-sm font-semibold text-ink transition-colors hover:bg-surface-subtle focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+              >
+                Money &amp; Vault
               </button>
             {/if}
 
@@ -843,3 +894,5 @@
 />
 
 <AllowanceDialog bind:open={allowanceDialogOpen} kid={allowanceKid} onSaved={showSuccessBanner} />
+
+<MoneyRulesDialog bind:open={moneyDialogOpen} kid={moneyKid} onSaved={showSuccessBanner} />

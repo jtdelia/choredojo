@@ -38,6 +38,7 @@
   let editorMode = $state<ChoreEditorMode>('create');
   let editingChore = $state<ParentChoreItemClientView | null>(null);
   let handledPrefillRequestId = $state<string | null>(null);
+  let handledPrefillHabitId = $state<string | null>(null);
 
   let togglingChoreId = $state<string | null>(null);
   let bannerMessage = $state<string | null>(null);
@@ -52,6 +53,16 @@
     if (prefill && prefill.id !== handledPrefillRequestId) {
       handledPrefillRequestId = prefill.id;
       editorMode = 'fromRequest';
+      editingChore = null;
+      editorOpen = true;
+    }
+  });
+
+  $effect(() => {
+    const prefill = data.prefillHabit;
+    if (prefill && prefill.id !== handledPrefillHabitId && !data.prefillRequest) {
+      handledPrefillHabitId = prefill.id;
+      editorMode = 'fromHabit';
       editingChore = null;
       editorOpen = true;
     }
@@ -87,8 +98,8 @@
     editorOpen = true;
   }
 
-  async function clearFromRequestParam(): Promise<void> {
-    if (!page.url.searchParams.has('fromRequest')) {
+  async function clearPrefillParams(): Promise<void> {
+    if (!page.url.searchParams.has('fromRequest') && !page.url.searchParams.has('fromHabit')) {
       return;
     }
     const target = data.kidFilter
@@ -100,8 +111,8 @@
   function handleEditorSaved(message: string, action: ChoreEditorSavedAction): void {
     bannerTone = 'success';
     bannerMessage = message;
-    if (action === 'convertRequestToChore') {
-      void clearFromRequestParam();
+    if (action === 'convertRequestToChore' || editorMode === 'fromHabit') {
+      void clearPrefillParams();
     }
   }
 
@@ -110,7 +121,7 @@
     chore: ParsedChoreCreateInput;
   }): void {
     bannerMessage = null;
-    void clearFromRequestParam();
+    void clearPrefillParams();
     const label = `Added "${payload.chore.name}" as chore`;
 
     undoQueue.enqueue({
@@ -169,8 +180,8 @@
   }
 
   function handleEditorClose(): void {
-    if (editorMode === 'fromRequest') {
-      void clearFromRequestParam();
+    if (editorMode === 'fromRequest' || editorMode === 'fromHabit') {
+      void clearPrefillParams();
     }
   }
 </script>
@@ -468,6 +479,7 @@
   today={data.today}
   chore={editingChore}
   prefillRequest={data.prefillRequest}
+  prefillHabit={data.prefillHabit}
   defaultKidId={data.kidFilter}
   onSaved={handleEditorSaved}
   onQueueFromRequest={handleQueueFromRequest}

@@ -50,6 +50,14 @@ export interface ChorePrefillRequestClientView {
   amountCents: number;
 }
 
+export interface ChorePrefillHabitClientView {
+  id: string;
+  name: string;
+  icon: string;
+  kidId: string | null;
+  kidName: string | null;
+}
+
 export interface ParsedChoreCreateInput {
   name: string;
   icon: string;

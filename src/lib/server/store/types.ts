@@ -51,6 +51,9 @@ export type StoreErrorCode =
   | 'chore_not_found'
   | 'chore_not_due'
   | 'chore_not_assigned'
+  | 'habit_not_found'
+  | 'habit_archived'
+  | 'habit_limit_exceeded'
   | 'completion_not_found'
   | 'completion_already_exists'
   | 'completion_already_claimed'
@@ -661,12 +664,16 @@ export interface FamilyStore {
   // Chores & habits
   getChore(choreId: string): Promise<ChoreRecord | null>;
   listChores(options?: { includeArchived?: boolean }): Promise<ChoreRecord[]>;
-  listHabits(): Promise<HabitRecord[]>;
+  getHabit(habitId: string): Promise<HabitRecord | null>;
+  listHabits(options?: { includeArchived?: boolean }): Promise<HabitRecord[]>;
   createChore(input: CreateChoreInput): Promise<ChoreRecord>;
   updateChore(choreId: string, patch: UpdateChorePatch): Promise<ChoreRecord>;
   setChoreEnabled(choreId: string, enabled: boolean): Promise<ChoreRecord>;
   archiveChore(choreId: string, archivedAt: string): Promise<ChoreRecord>;
   createHabit(input: CreateHabitInput): Promise<HabitRecord>;
+  archiveHabit(habitId: string, archivedAt: string): Promise<HabitRecord>;
+  ensureStarterHabits(presets: readonly StarterHabitPreset[]): Promise<HabitRecord[]>;
+  setKidHabits(kidId: string, habitIds: readonly string[]): Promise<MemberRecord>;
 
   // Completions
   getCompletion(completionId: string): Promise<CompletionRecord | null>;

@@ -643,6 +643,7 @@ export function mapStoreError(
     case 'completion_already_claimed':
     case 'completion_not_pending':
     case 'completion_stale':
+    case 'completion_cannot_redo':
     case 'request_not_pending':
     case 'request_wrong_kind':
     case 'goal_archived':
@@ -1150,9 +1151,10 @@ export function createCoreLoopMethods(ctx: CoreLoopRuntimeContext): CoreLoopServ
       options?: CompletionVersionExpectation
     ): Promise<CompletionRecord> {
       const now = ctx.clock.now();
-      const { actor } = await ctx.requireParentAccess(session, now);
+      const { actor, family } = await ctx.requireParentAccess(session, now);
       const validCompletionId = requireNonEmptyId(completionId, 'Completion ID', ctx.createError);
       const expectation = normalizeCompletionVersionExpectation(options, ctx.createError);
+      const today = toLocalDay(now, family.timezone);
 
       let normalizedReason: string | undefined;
       if (reason !== undefined) {
@@ -1177,6 +1179,7 @@ export function createCoreLoopMethods(ctx: CoreLoopRuntimeContext): CoreLoopServ
           completionId: validCompletionId,
           decidedBy: actor.id,
           decidedAt: now.toISOString(),
+          today,
           reason: normalizedReason,
           ...expectation
         });

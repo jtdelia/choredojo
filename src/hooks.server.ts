@@ -156,7 +156,9 @@ export const handle: Handle = async ({ event, resolve }) => {
     return resolve(event);
   }
 
-  const familyStatus = await familyService.getFamilyStatus();
+  const familyStatus = familyService.getFamilyStatusWithCatchUp
+    ? await familyService.getFamilyStatusWithCatchUp()
+    : await familyService.getFamilyStatus();
   event.locals.familyStatus = familyStatus;
 
   const decision = evaluateRouteAccess({

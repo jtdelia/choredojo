@@ -29,6 +29,7 @@ const STORE_ERROR_CODES: Record<StoreErrorCode, true> = {
   completion_not_owner: true,
   completion_not_pending: true,
   completion_stale: true,
+  completion_cannot_redo: true,
   request_not_found: true,
   request_not_owner: true,
   request_not_pending: true,
@@ -110,6 +111,7 @@ const ALLOWED_ERROR_NAMES = new Set<string>([
   'TimeoutError',
   'StoreError',
   'FamilyServiceError',
+  'OidcAuthError',
   'FirebaseAuthError',
   'FirebaseAppError'
 ]);

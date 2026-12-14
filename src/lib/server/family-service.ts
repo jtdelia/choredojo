@@ -78,6 +78,15 @@ import {
   type VaultActionCommandInput
 } from './money-admin-service';
 import {
+  createRolloverMethods,
+  type RolloverDayResult,
+  type RolloverLogger,
+  type RolloverProgressionHook,
+  type RolloverProgressionHookContext,
+  type RolloverResult,
+  type RolloverServiceMethods
+} from './rollover-service';
+import {
   createWalletMethods,
   type KidWalletGoalItemView,
   type KidWalletLedgerEntryView,
@@ -112,6 +121,7 @@ import {
   canAccessParentFeatures,
   computeDeviceLinkExpiry,
   computeSessionExpiry,
+  computeUnprocessedEndedDays,
   createSystemClock,
   DEFAULT_TIMEZONE,
   defaultAvatarFromName,
@@ -541,6 +551,8 @@ export interface FamilyServiceDependencies {
   pinHashParams?: Partial<Argon2PinParams>;
   deviceLinkRateLimiter?: DeviceLinkRateLimiter;
   onPastHabitCheckChanged?: (event: PastHabitCheckChangedEvent) => Promise<void>;
+  onProgressionDay?: RolloverProgressionHook;
+  logger?: RolloverLogger;
 }
 
 export type {
@@ -606,6 +618,12 @@ export type {
   MoneyAdminServiceMethods,
   PayoutVaultServiceResult,
   ReleaseVaultServiceResult,
+  RolloverDayResult,
+  RolloverLogger,
+  RolloverProgressionHook,
+  RolloverProgressionHookContext,
+  RolloverResult,
+  RolloverServiceMethods,
   VaultActionCommandInput,
   WalletServiceMethods
 };
@@ -617,8 +635,10 @@ export interface FamilyService
     WalletServiceMethods,
     GoalsServiceMethods,
     CashoutServiceMethods,
-    MoneyAdminServiceMethods {
+    MoneyAdminServiceMethods,
+    RolloverServiceMethods {
   getFamilyStatus(): Promise<FamilyStatus>;
+  getFamilyStatusWithCatchUp(): Promise<FamilyStatus>;
   getRevision(): Promise<FamilyRevision>;
   addLocalDays(day: LocalDay, deltaDays: number): LocalDay;
   formatCents(cents: number): string;
@@ -1285,6 +1305,16 @@ export function createFamilyService(deps: FamilyServiceDependencies): FamilyServ
     toMemberView
   });
 
+  const rollover = createRolloverMethods({
+    store: deps.store,
+    clock: deps.clock,
+    fallbackTimezone,
+    requireStoreMethod: (method) => requireStoreMethod(deps.store, method),
+    reconcileFamilyLedgers: coreLoop.reconcileFamilyLedgers,
+    onProgressionDay: deps.onProgressionDay,
+    logger: deps.logger
+  });
+
   return {
     ...coreLoop,
     ...habits,
@@ -1292,6 +1322,7 @@ export function createFamilyService(deps: FamilyServiceDependencies): FamilyServ
     ...goals,
     ...cashout,
     ...moneyAdmin,
+    ...rollover,
     async getFamilyStatus(): Promise<FamilyStatus> {
       const family = await deps.store.getFamily();
       const now = deps.clock.now();
@@ -1316,6 +1347,56 @@ export function createFamilyService(deps: FamilyServiceDependencies): FamilyServ
         },
         timezone: family.timezone,
         localDay: toLocalDay(now, family.timezone)
+      };
+    },
+
+    async getFamilyStatusWithCatchUp(): Promise<FamilyStatus> {
+      const family = await deps.store.getFamily();
+      const now = deps.clock.now();
+
+      if (!family) {
+        return {
+          setupNeeded: true,
+          family: null,
+          timezone: fallbackTimezone,
+          localDay: toLocalDay(now, fallbackTimezone)
+        };
+      }
+
+      assertValidTimeZone(family.timezone);
+      const localDay = toLocalDay(now, family.timezone);
+      const unprocessed = computeUnprocessedEndedDays({
+        today: localDay,
+        timezone: family.timezone,
+        lastRolledOverDate: family.lastRolledOverDate,
+        familyCreatedAt: family.createdAt
+      });
+
+      if (unprocessed.length === 0) {
+        return {
+          setupNeeded: false,
+          family: {
+            name: family.name,
+            timezone: family.timezone,
+            rev: family.rev
+          },
+          timezone: family.timezone,
+          localDay
+        };
+      }
+
+      await rollover.rolloverToNow();
+      const refreshed = (await deps.store.getFamily()) ?? family;
+
+      return {
+        setupNeeded: false,
+        family: {
+          name: refreshed.name,
+          timezone: refreshed.timezone,
+          rev: refreshed.rev
+        },
+        timezone: refreshed.timezone,
+        localDay
       };
     },
 
@@ -2087,10 +2168,20 @@ export function createFamilyService(deps: FamilyServiceDependencies): FamilyServ
       timezone: string
     ): Promise<FamilyRecord> {
       const now = deps.clock.now();
-      await requireParentAccess(session, now);
+      const { family } = await requireParentAccess(session, now);
 
       const validTimezone = validateTimezoneOrThrow(timezone);
       const updateFamilySettings = requireStoreMethod(deps.store, 'updateFamilySettings');
+      if (family.lastRolledOverDate === undefined && family.createdAt !== undefined) {
+        const createdInstant = new Date(family.createdAt);
+        if (!Number.isNaN(createdInstant.getTime())) {
+          const createdLocalDay = toLocalDay(createdInstant, family.timezone);
+          return updateFamilySettings({
+            timezone: validTimezone,
+            lastRolledOverDate: shiftLocalDays(createdLocalDay, -1)
+          });
+        }
+      }
       return updateFamilySettings({ timezone: validTimezone });
     },
 

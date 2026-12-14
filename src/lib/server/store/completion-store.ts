@@ -1,20 +1,28 @@
 import {
   assertCents,
+  compareLocalDays,
   computeKidTotalBalanceCents,
+  computePenaltyChargeCents,
   isChoreDueOnDay,
   makeCompletionId,
   makeCompletionLedgerId,
+  makeDayRecordId,
+  makePenaltyLedgerId,
   parseLocalDay,
+  recomputeDayRecordAfterChoreMissed,
   resolveChoreAssignmentForDay,
+  toLocalDay,
   type LocalDay
 } from '$lib/server/domain';
 import {
   parseChoreRecord,
   parseCompletionRecord,
+  parseDayRecord,
   parseGoalRecord,
   parseMemberRecord,
   serializeCelebrationRecord,
   serializeCompletionRecord,
+  serializeDayRecord,
   serializeLedgerEntryRecord
 } from './codecs';
 import {
@@ -162,8 +170,19 @@ export function createCompletionStore(ctx: StoreContext): CompletionStoreMethods
                 'completion_already_exists',
                 'Completion has already been submitted.'
               );
-            case 'sent_back':
+            case 'sent_back': {
+              const submittedInstant = new Date(input.submittedAt);
+              const submitToday = !Number.isNaN(submittedInstant.getTime())
+                ? toLocalDay(submittedInstant, family.timezone)
+                : validDate;
+              if (existing.cannotRedo === true || compareLocalDays(validDate, submitToday) < 0) {
+                throw new StoreError(
+                  'completion_cannot_redo',
+                  'A sent-back completion from a past day cannot be redone.'
+                );
+              }
               break;
+            }
             default:
               assertNever(existing.status);
           }
@@ -249,6 +268,97 @@ export function createCompletionStore(ctx: StoreContext): CompletionStoreMethods
           );
         }
 
+        const decidedInstant = new Date(input.decidedAt);
+        const todayLocalDay =
+          input.today !== undefined
+            ? parseLocalDay(input.today)
+            : !Number.isNaN(decidedInstant.getTime())
+              ? toLocalDay(decidedInstant, family.timezone)
+              : existing.date;
+        const isPastDay = compareLocalDays(existing.date, todayLocalDay) < 0;
+
+        let penaltyLedgerRef: ReturnType<ReturnType<typeof firestore.collection>['doc']> | null =
+          null;
+        let penaltyLedgerEntry: LedgerEntryRecord | null = null;
+        let memberRefToUpdate: ReturnType<ReturnType<typeof firestore.collection>['doc']> | null =
+          null;
+        let nextSpendableCents: number | null = null;
+        let dayRecordRefToUpdate: ReturnType<
+          ReturnType<typeof firestore.collection>['doc']
+        > | null = null;
+        let updatedDayRecord = null;
+
+        if (isPastDay) {
+          const choreRef = firestore.collection(COLLECTIONS.chores).doc(existing.choreId);
+          const memberRef = firestore.collection(COLLECTIONS.members).doc(existing.kidId);
+          const dayRecordId = makeDayRecordId(existing.kidId, existing.date);
+          const dayRecordRef = firestore.collection(COLLECTIONS.days).doc(dayRecordId);
+          const penaltyId = makePenaltyLedgerId(existing.choreId, existing.kidId, existing.date);
+          const ledgerRef = firestore.collection(COLLECTIONS.ledger).doc(penaltyId);
+
+          const [choreSnap, memberSnap, dayRecordSnap, penaltySnap] = await Promise.all([
+            tx.get(choreRef),
+            tx.get(memberRef),
+            tx.get(dayRecordRef),
+            tx.get(ledgerRef)
+          ]);
+
+          const chore =
+            choreSnap.exists && choreSnap.data()
+              ? parseChoreRecord(choreSnap.id, choreSnap.data()!)
+              : null;
+          const member =
+            memberSnap.exists && memberSnap.data()
+              ? parseMemberRecord(memberSnap.id, memberSnap.data()!)
+              : null;
+
+          if (
+            chore !== null &&
+            chore.repeat === 'once' &&
+            chore.penaltyCents !== undefined &&
+            chore.penaltyCents > 0 &&
+            member !== null &&
+            member.role === 'kid' &&
+            member.archivedAt === undefined &&
+            !penaltySnap.exists
+          ) {
+            const chargedCents = computePenaltyChargeCents({
+              penaltyCents: chore.penaltyCents,
+              spendableCents: member.spendableCents,
+              allowNegative: member.allowNegative
+            });
+            if (chargedCents > 0) {
+              penaltyLedgerRef = ledgerRef;
+              penaltyLedgerEntry = {
+                id: penaltyId,
+                kidId: member.id,
+                place: 'spendable',
+                amountCents: -chargedCents,
+                kind: 'penalty',
+                refId: chore.id,
+                note: `Missed: ${chore.name}`,
+                by: input.decidedBy,
+                at: input.decidedAt
+              };
+              memberRefToUpdate = memberRef;
+              nextSpendableCents = member.spendableCents - chargedCents;
+            }
+          }
+
+          if (dayRecordSnap.exists && dayRecordSnap.data()) {
+            const frozen = parseDayRecord(dayRecordSnap.id, dayRecordSnap.data()!);
+            const recomputed = recomputeDayRecordAfterChoreMissed(
+              frozen,
+              existing.choreId,
+              existing.rewardCents
+            );
+            if (recomputed !== null) {
+              dayRecordRefToUpdate = dayRecordRef;
+              updatedDayRecord = recomputed;
+            }
+          }
+        }
+
         const updated: CompletionRecord = {
           id: existing.id,
           choreId: existing.choreId,
@@ -264,6 +374,22 @@ export function createCompletionStore(ctx: StoreContext): CompletionStoreMethods
         const trimmedReason = input.reason?.trim();
         if (trimmedReason && trimmedReason.length > 0) {
           updated.reason = trimmedReason;
+        }
+        if (isPastDay) {
+          updated.cannotRedo = true;
+        }
+
+        if (
+          penaltyLedgerRef &&
+          penaltyLedgerEntry &&
+          memberRefToUpdate &&
+          nextSpendableCents !== null
+        ) {
+          tx.create(penaltyLedgerRef, serializeLedgerEntryRecord(penaltyLedgerEntry));
+          tx.update(memberRefToUpdate, { spendableCents: nextSpendableCents });
+        }
+        if (dayRecordRefToUpdate && updatedDayRecord) {
+          tx.set(dayRecordRefToUpdate, serializeDayRecord(updatedDayRecord));
         }
 
         tx.set(completionRef, serializeCompletionRecord(updated));

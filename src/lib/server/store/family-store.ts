@@ -13,10 +13,12 @@ import { createLedgerStore } from './ledger-store';
 import { createMemberStore } from './member-store';
 import { createMoneyAdminStore } from './money-admin-store';
 import { createRequestStore } from './request-store';
+import { createRolloverStore } from './rollover-store';
 import type { FamilyStore } from './types';
 
 export { COLLECTIONS, FAMILY_DOC_PATH, StoreError } from './types';
 export type {
+  AdvanceLastRolledOverDateResult,
   ApplyManualAdjustmentInput,
   ApplyManualAdjustmentResult,
   ApprovalCelebrationPayload,
@@ -30,6 +32,8 @@ export type {
   CashoutRecord,
   CelebrationKind,
   CelebrationRecord,
+  ChargeMissedPenaltyInput,
+  ChargeMissedPenaltyResult,
   ChoreRecord,
   CompletePinSwitchInput,
   CompletePinSwitchResult,
@@ -46,6 +50,10 @@ export type {
   CreateMemberInput,
   CreateRequestInput,
   CreateSessionInput,
+  DayRecord,
+  DayRecordItem,
+  DayRecordItemOutcome,
+  DayRecordItemSource,
   DenyCashoutInput,
   DepositToGoalInput,
   DepositToGoalResult,
@@ -58,16 +66,22 @@ export type {
   GoalRecord,
   HabitCheckRecord,
   HabitRecord,
+  JobRunRecord,
   LedgerEntryRecord,
   ListCashoutsOptions,
+  ListDayRecordsOptions,
   ListGoalsOptions,
   ListLedgerEntriesOptions,
   MemberAllowance,
   MemberRecord,
   MemberStreak,
+  PayAllowanceInput,
+  PayAllowanceResult,
   PayoutVaultInput,
   PayoutVaultResult,
   RateLimitConsumeResult,
+  RecordJobRunInput,
+  RecordJobRunResult,
   RedeemDeviceLinkInput,
   RedeemDeviceLinkResult,
   RejectRequestInput,
@@ -89,7 +103,8 @@ export type {
   UpdateGoalInput,
   UpdateKidMoneyRulesInput,
   UpdateMemberPatch,
-  UpdateSessionPatch
+  UpdateSessionPatch,
+  WriteDayRecordResult
 } from './types';
 
 export function createFamilyStore(db?: Firestore): FamilyStore {
@@ -107,6 +122,7 @@ export function createFamilyStore(db?: Firestore): FamilyStore {
     ...createLedgerStore(ctx),
     ...createCashoutStore(ctx),
     ...createMoneyAdminStore(ctx),
+    ...createRolloverStore(ctx),
     ...createAuthStore(ctx),
     ...createExportStore(ctx)
   };

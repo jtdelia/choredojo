@@ -5,20 +5,54 @@
   import type { Pathname } from '$app/types';
   import { DEFAULT_ACCENT_COLOR } from '$lib/appearance';
   import MemberAvatar from '$lib/components/MemberAvatar.svelte';
-  import PinEntrySheet from '$lib/components/PinEntrySheet.svelte';
-  import ProfileSwitcherSheet from '$lib/components/ProfileSwitcherSheet.svelte';
   import { lockBoardRequest, switchProfileRequest } from '$lib/profile-actions';
   import type { ClientProfile } from '$lib/types';
   import type { LayoutData } from './$types';
-  import type { Snippet } from 'svelte';
+  import type { Component, Snippet } from 'svelte';
+
+  type PinEntrySheetModule = typeof import('$lib/components/PinEntrySheet.svelte');
+  type ProfileSwitcherSheetModule = typeof import('$lib/components/ProfileSwitcherSheet.svelte');
+
+  // Lazy-loaded modal sheets so Kid Home initial JS stays strictly under the 100 KB budget.
+  const loadPinEntrySheet = (): Promise<PinEntrySheetModule> =>
+    import('$lib/components/PinEntrySheet.svelte');
+  const loadProfileSwitcherSheet = (): Promise<ProfileSwitcherSheetModule> =>
+    import('$lib/components/ProfileSwitcherSheet.svelte');
 
   let { data, children }: { data: LayoutData; children: Snippet } = $props();
+
+  let PinEntrySheetComponent = $state<Component<{
+    open: boolean;
+    profile: ClientProfile | null;
+  }> | null>(null);
+  let ProfileSwitcherSheetComponent = $state<Component<{
+    open: boolean;
+    session: NonNullable<LayoutData['session']>;
+    profiles: LayoutData['profiles'];
+  }> | null>(null);
 
   let switcherOpen = $state(false);
   let pinOpen = $state(false);
   let pinTarget = $state<ClientProfile | null>(null);
   let pickerError = $state<string | null>(null);
   let busy = $state(false);
+
+  async function openProfileSwitcher(): Promise<void> {
+    if (!ProfileSwitcherSheetComponent) {
+      const mod = await loadProfileSwitcherSheet();
+      ProfileSwitcherSheetComponent = mod.default;
+    }
+    switcherOpen = true;
+  }
+
+  async function openPinSheet(profile: ClientProfile): Promise<void> {
+    pinTarget = profile;
+    if (!PinEntrySheetComponent) {
+      const mod = await loadPinEntrySheet();
+      PinEntrySheetComponent = mod.default;
+    }
+    pinOpen = true;
+  }
 
   const activeAccent = $derived(data.activeProfile?.color ?? DEFAULT_ACCENT_COLOR);
   const canSwitchProfiles = $derived(
@@ -56,8 +90,7 @@
   async function handlePickKid(profile: ClientProfile): Promise<void> {
     pickerError = null;
     if (profile.pinRequired) {
-      pinTarget = profile;
-      pinOpen = true;
+      await openPinSheet(profile);
       return;
     }
 
@@ -67,8 +100,7 @@
     if (result.ok) {
       await goto(resolve(result.redirectTo as Pathname), { invalidateAll: true });
     } else if (result.code === 'pin_required') {
-      pinTarget = profile;
-      pinOpen = true;
+      await openPinSheet(profile);
     } else {
       pickerError = result.error;
     }
@@ -124,7 +156,7 @@
             <button
               type="button"
               onclick={() => {
-                switcherOpen = true;
+                void openProfileSwitcher();
               }}
               aria-label="Switch profile"
               class="inline-flex min-h-[44px] items-center justify-center rounded-xl border border-accent/30 bg-accent-soft px-3 py-2 text-xs font-semibold text-accent-strong transition-colors hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
@@ -219,8 +251,14 @@
   </div>
 </div>
 
-{#if data.session}
-  <ProfileSwitcherSheet bind:open={switcherOpen} session={data.session} profiles={data.profiles} />
+{#if data.session && ProfileSwitcherSheetComponent}
+  <ProfileSwitcherSheetComponent
+    bind:open={switcherOpen}
+    session={data.session}
+    profiles={data.profiles}
+  />
 {/if}
 
-<PinEntrySheet bind:open={pinOpen} profile={pinTarget} />
+{#if PinEntrySheetComponent}
+  <PinEntrySheetComponent bind:open={pinOpen} profile={pinTarget} />
+{/if}

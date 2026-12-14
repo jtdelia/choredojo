@@ -29,9 +29,9 @@
   --accent-soft: #ffedd5;
   --on-accent: #ffffff;
 
-  --status-success: #15803d;
+  --status-success: #166534;
   --status-success-soft: #dcfce7;
-  --status-warning: #b45309;
+  --status-warning: #92400e;
   --status-warning-soft: #fef3c7;
   --status-danger: #b91c1c;
   --status-danger-soft: #fee2e2;
@@ -282,6 +282,10 @@
 
 .animate-check-pop {
   animation: dojo-check-pop 320ms var(--ease-spring);
+}
+
+::view-transition {
+  pointer-events: none;
 }
 
 ::view-transition-old(root),

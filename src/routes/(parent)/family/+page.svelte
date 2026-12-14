@@ -423,7 +423,7 @@
               <button
                 type="button"
                 onclick={() => openMoneyRules(member)}
-                aria-label={`Money and Vault for ${member.name}`}
+                aria-label={`Money & Vault for ${member.name}`}
                 class="inline-flex min-h-[44px] items-center justify-center rounded-xl border border-border-strong bg-surface px-3.5 py-2 text-sm font-semibold text-ink transition-colors hover:bg-surface-subtle focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
               >
                 Money &amp; Vault

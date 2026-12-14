@@ -113,6 +113,8 @@ jobs:
           cache: 'npm'
       - run: npm ci
       - run: make build
+      - name: Enforce Kid Home client JS budget (< 100 KB)
+        run: npm run check:perf
 
   docker:
     runs-on: ubuntu-latest
@@ -214,6 +216,7 @@ jobs:
 
           HEALTHZ_FILE="$(mktemp)"
           HOME_FILE="$(mktemp)"
+          START_MS="$(date +%s%3N)"
           CID="$(docker run -d --network host \
             -e PORT=8088 \
             -e FIRESTORE_EMULATOR_HOST=127.0.0.1:8080 \
@@ -227,7 +230,7 @@ jobs:
           trap cleanup EXIT
 
           HEALTHZ_STATUS="000"
-          for ((i = 1; i <= 30; i++)); do
+          for ((i = 1; i <= 150; i++)); do
             if ! docker inspect --format '{{.State.Running}}' "$CID" 2>/dev/null | grep -qx 'true'; then
               echo "Container exited unexpectedly:"
               docker logs "$CID" || true
@@ -237,11 +240,13 @@ jobs:
             if [ "$HEALTHZ_STATUS" != "000" ]; then
               break
             fi
-            sleep 0.5
+            sleep 0.1
           done
+          END_MS="$(date +%s%3N)"
+          COLD_START_MS="$((END_MS - START_MS))"
 
           HEALTHZ_BODY="$(cat "$HEALTHZ_FILE")"
-          echo "Healthy /healthz response: HTTP ${HEALTHZ_STATUS} ${HEALTHZ_BODY}"
+          echo "Healthy /healthz response: HTTP ${HEALTHZ_STATUS} ${HEALTHZ_BODY} (cold start: ${COLD_START_MS} ms)"
           if [ "$HEALTHZ_STATUS" != "200" ]; then
             docker logs "$CID" || true
             echo "::error::Expected HTTP 200 from /healthz with Firestore emulator, got ${HEALTHZ_STATUS}"
@@ -250,6 +255,11 @@ jobs:
           if [ "$HEALTHZ_BODY" != '{"ok":true}' ]; then
             docker logs "$CID" || true
             echo "::error::Unexpected /healthz response body: ${HEALTHZ_BODY}"
+            exit 1
+          fi
+          if [ "$COLD_START_MS" -ge 2000 ]; then
+            docker logs "$CID" || true
+            echo "::error::Container cold start to /healthz (${COLD_START_MS} ms) must be strictly under 2000 ms."
             exit 1
           fi
 

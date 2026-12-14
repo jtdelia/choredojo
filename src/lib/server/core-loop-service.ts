@@ -314,6 +314,18 @@ export interface ApprovalRequestItemView {
   createdAt: string;
 }
 
+export interface ApprovalCashoutItemView {
+  id: string;
+  kidId: string;
+  kidName: string;
+  kidAvatar: string;
+  kidColor: AccentColorId;
+  amountCents: number;
+  vaultShareCents: number;
+  kidCashCents: number;
+  createdAt: string;
+}
+
 export interface ApprovalsQueueViewOptions {
   kidFilter?: string;
 }
@@ -324,7 +336,7 @@ export interface ApprovalsQueueView {
   kids: KidSummary[];
   completions: ApprovalCompletionItemView[];
   requests: ApprovalRequestItemView[];
-  cashouts: readonly never[];
+  cashouts: ApprovalCashoutItemView[];
   filteredCount: number;
   filteredCompletionsTotalCents: number;
   totalPendingCount: number;
@@ -616,6 +628,7 @@ export function mapStoreError(
     case 'completion_not_found':
     case 'request_not_found':
     case 'goal_not_found':
+    case 'cashout_not_found':
       return createError('not_found', error.message);
     case 'chore_not_assigned':
     case 'habit_not_assigned':
@@ -635,6 +648,7 @@ export function mapStoreError(
     case 'goal_archived':
     case 'goal_already_reached':
     case 'insufficient_available':
+    case 'cashout_not_pending':
     case 'ledger_entry_already_exists':
     case 'member_not_kid':
     case 'member_not_archived':
@@ -648,6 +662,8 @@ export function mapStoreError(
     case 'session_not_found':
       return createError('unauthenticated', error.message);
     case 'goal_target_below_balance':
+    case 'cashout_below_minimum':
+    case 'cashout_exceeds_available':
     case 'habit_limit_exceeded':
     case 'invalid_document':
       return createError('validation_error', error.message);
@@ -1435,17 +1451,19 @@ export function createCoreLoopMethods(ctx: CoreLoopRuntimeContext): CoreLoopServ
 
       const listPendingCompletions = ctx.requireStoreMethod('listPendingCompletions');
       const listPendingRequests = ctx.requireStoreMethod('listPendingRequests');
+      const listCashouts = ctx.requireStoreMethod('listCashouts');
 
-      const [completions, requests] = await Promise.all([
+      const [completions, requests, cashouts] = await Promise.all([
         listPendingCompletions(),
-        listPendingRequests()
+        listPendingRequests(),
+        listCashouts({ status: 'pending' })
       ]);
 
       return {
-        total: completions.length + requests.length,
+        total: completions.length + requests.length + cashouts.length,
         completions: completions.length,
         requests: requests.length,
-        cashouts: 0
+        cashouts: cashouts.length
       };
     },
 
@@ -1462,13 +1480,16 @@ export function createCoreLoopMethods(ctx: CoreLoopRuntimeContext): CoreLoopServ
       const listChores = ctx.requireStoreMethod('listChores');
       const listPendingCompletions = ctx.requireStoreMethod('listPendingCompletions');
       const listPendingRequests = ctx.requireStoreMethod('listPendingRequests');
+      const listCashouts = ctx.requireStoreMethod('listCashouts');
 
-      const [allMembers, allChores, allPendingCompletions, allPendingRequests] = await Promise.all([
-        listMembers({ includeArchived: true }),
-        listChores({ includeArchived: true }),
-        listPendingCompletions(),
-        listPendingRequests()
-      ]);
+      const [allMembers, allChores, allPendingCompletions, allPendingRequests, allPendingCashouts] =
+        await Promise.all([
+          listMembers({ includeArchived: true }),
+          listChores({ includeArchived: true }),
+          listPendingCompletions(),
+          listPendingRequests(),
+          listCashouts({ status: 'pending' })
+        ]);
 
       const kids = allMembers
         .filter((member) => member.role === 'kid' && member.archivedAt === undefined)
@@ -1487,6 +1508,13 @@ export function createCoreLoopMethods(ctx: CoreLoopRuntimeContext): CoreLoopServ
         kidFilter !== null
           ? allPendingRequests.filter((item) => item.kidId === kidFilter)
           : allPendingRequests;
+      const filteredCashouts = (
+        kidFilter !== null
+          ? allPendingCashouts.filter((item) => item.kidId === kidFilter)
+          : allPendingCashouts
+      )
+        .slice()
+        .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
 
       let filteredCompletionsTotalCents = 0;
       const completions: ApprovalCompletionItemView[] = filteredCompletions.map((comp) => {
@@ -1525,16 +1553,32 @@ export function createCoreLoopMethods(ctx: CoreLoopRuntimeContext): CoreLoopServ
         };
       });
 
+      const cashouts: ApprovalCashoutItemView[] = filteredCashouts.map((co) => {
+        const kid = memberById.get(co.kidId);
+        return {
+          id: co.id,
+          kidId: co.kidId,
+          kidName: kid?.name ?? 'Kid',
+          kidAvatar: kid?.avatar ?? '?',
+          kidColor: kid?.color ?? 'ocean',
+          amountCents: co.amountCents,
+          vaultShareCents: co.vaultShareCents,
+          kidCashCents: Math.max(0, co.amountCents - co.vaultShareCents),
+          createdAt: co.createdAt
+        };
+      });
+
       return {
         today,
         kidFilter,
         kids,
         completions,
         requests,
-        cashouts: [],
-        filteredCount: completions.length + requests.length,
+        cashouts,
+        filteredCount: completions.length + requests.length + cashouts.length,
         filteredCompletionsTotalCents,
-        totalPendingCount: allPendingCompletions.length + allPendingRequests.length
+        totalPendingCount:
+          allPendingCompletions.length + allPendingRequests.length + allPendingCashouts.length
       };
     },
 

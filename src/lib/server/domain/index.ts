@@ -74,13 +74,17 @@ export {
   type WeekDayTemporalStatus
 } from './habits';
 export {
+  computeCashoutVaultSplit,
   computeKidAvailableCents,
   computeKidTotalBalanceCents,
+  makeCashoutSpendableLedgerId,
+  makeCashoutVaultLedgerId,
   makeCompletionLedgerId,
   makeGoalDepositLedgerIds,
   makeRequestLedgerId,
   reconcileFamilyLedgers,
   type CashoutStatus,
+  type CashoutVaultSplit,
   type GoalBalanceLike,
   type GoalDepositLedgerIds,
   type LedgerDiscrepancy,

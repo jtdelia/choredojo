@@ -71,6 +71,10 @@ export type StoreErrorCode =
   | 'goal_target_below_balance'
   | 'goal_already_reached'
   | 'insufficient_available'
+  | 'cashout_not_found'
+  | 'cashout_not_pending'
+  | 'cashout_below_minimum'
+  | 'cashout_exceeds_available'
   | 'ledger_entry_already_exists'
   | 'session_not_found'
   | 'device_link_already_exists'
@@ -591,6 +595,33 @@ export interface DepositToGoalResult {
   goalLedgerEntry: LedgerEntryRecord;
 }
 
+export interface RequestCashoutInput {
+  id?: string;
+  kidId: string;
+  amountCents: number;
+  createdAt: string;
+}
+
+export interface ApproveCashoutInput {
+  cashoutId: string;
+  decidedBy: string;
+  decidedAt: string;
+}
+
+export interface ApproveCashoutResult {
+  cashout: CashoutRecord;
+  kidCashCents: number;
+  spendableLedgerEntry: LedgerEntryRecord;
+  vaultLedgerEntry: LedgerEntryRecord | null;
+  member: MemberRecord;
+}
+
+export interface DenyCashoutInput {
+  cashoutId: string;
+  decidedBy: string;
+  decidedAt: string;
+}
+
 export interface CreateHabitInput {
   id?: string;
   name: string;
@@ -747,10 +778,14 @@ export interface FamilyStore {
   updateGoal(input: UpdateGoalInput): Promise<GoalRecord>;
   depositToGoal(input: DepositToGoalInput): Promise<DepositToGoalResult>;
 
-  // Ledger, goals & cashouts read queries
+  // Ledger, goals & cashouts
   listLedgerEntries(options?: ListLedgerEntriesOptions): Promise<LedgerEntryRecord[]>;
   listGoals(options?: ListGoalsOptions): Promise<GoalRecord[]>;
+  getCashout(cashoutId: string): Promise<CashoutRecord | null>;
   listCashouts(options?: ListCashoutsOptions): Promise<CashoutRecord[]>;
+  requestCashout(input: RequestCashoutInput): Promise<CashoutRecord>;
+  approveCashout(input: ApproveCashoutInput): Promise<ApproveCashoutResult>;
+  denyCashout(input: DenyCashoutInput): Promise<CashoutRecord>;
 
   // Sessions
   createSession(input: CreateSessionInput): Promise<SessionRecord>;

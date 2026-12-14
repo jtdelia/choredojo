@@ -1,11 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import type { LedgerEntryKind } from '$lib/server/domain';
 import {
+  computeCashoutSplitPreview,
   computeGoalDepositPreview,
   formatLedgerKindLabel,
   formatLedgerPlaceLabel,
   formatLedgerTimestamp,
   formatSignedUsdCents,
+  parseCashoutDollarAmountToCents,
   parseGoalDepositInputToCents,
   parseGoalTargetToCents
 } from './wallet-helpers';
@@ -119,6 +121,41 @@ describe('wallet-helpers', () => {
       maxDepositCents: 0,
       appliedCents: 0,
       cappedBy: 'available'
+    });
+  });
+
+  it('parses cash-out dollar amounts and computes Vault split previews rounded down to the cent', () => {
+    expect(parseCashoutDollarAmountToCents('5')).toEqual({ ok: true, cents: 500 });
+    expect(parseCashoutDollarAmountToCents('$12.34')).toEqual({ ok: true, cents: 1234 });
+    expect(parseCashoutDollarAmountToCents('.5')).toEqual({ ok: true, cents: 50 });
+    expect(parseCashoutDollarAmountToCents('250.00')).toEqual({ ok: true, cents: 25000 });
+
+    expect(parseCashoutDollarAmountToCents('').ok).toBe(false);
+    expect(parseCashoutDollarAmountToCents('0').ok).toBe(false);
+    expect(parseCashoutDollarAmountToCents('0.00').ok).toBe(false);
+    expect(parseCashoutDollarAmountToCents('-5').ok).toBe(false);
+    expect(parseCashoutDollarAmountToCents('1.234').ok).toBe(false);
+    expect(parseCashoutDollarAmountToCents('abc').ok).toBe(false);
+
+    expect(computeCashoutSplitPreview(500, 20)).toEqual({
+      amountCents: 500,
+      vaultShareCents: 100,
+      kidCashCents: 400
+    });
+    expect(computeCashoutSplitPreview(333, 33)).toEqual({
+      amountCents: 333,
+      vaultShareCents: 109,
+      kidCashCents: 224
+    });
+    expect(computeCashoutSplitPreview(250, 0)).toEqual({
+      amountCents: 250,
+      vaultShareCents: 0,
+      kidCashCents: 250
+    });
+    expect(computeCashoutSplitPreview(250, 100)).toEqual({
+      amountCents: 250,
+      vaultShareCents: 250,
+      kidCashCents: 0
     });
   });
 });

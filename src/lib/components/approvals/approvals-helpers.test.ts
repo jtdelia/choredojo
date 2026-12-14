@@ -118,6 +118,16 @@ describe('approvals-helpers', () => {
         payload: { action: 'rejectRequest', requestId: 'req-2' }
       });
 
+      expect(parseApprovalApiPayload({ action: 'approveCashout', cashoutId: 'co-1' })).toEqual({
+        ok: true,
+        payload: { action: 'approveCashout', cashoutId: 'co-1' }
+      });
+
+      expect(parseApprovalApiPayload({ action: 'denyCashout', cashoutId: 'co-2' })).toEqual({
+        ok: true,
+        payload: { action: 'denyCashout', cashoutId: 'co-2' }
+      });
+
       expect(
         parseApprovalApiPayload({
           action: 'approveCompletion',
@@ -298,6 +308,8 @@ describe('approvals-helpers', () => {
           amountCents: 10001
         }).ok
       ).toBe(false);
+      expect(parseApprovalApiPayload({ action: 'approveCashout', cashoutId: '' }).ok).toBe(false);
+      expect(parseApprovalApiPayload({ action: 'denyCashout', cashoutId: '   ' }).ok).toBe(false);
     });
   });
 

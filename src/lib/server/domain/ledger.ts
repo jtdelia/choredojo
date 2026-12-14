@@ -114,6 +114,13 @@ function requireNonEmptyId(value: string, label: string): string {
   return trimmed;
 }
 
+export interface CashoutVaultSplit {
+  amountCents: number;
+  vaultPct: number;
+  vaultShareCents: number;
+  kidCashCents: number;
+}
+
 export function makeCompletionLedgerId(completionId: string): string {
   return `completion_${requireNonEmptyId(completionId, 'completionId')}`;
 }
@@ -135,6 +142,41 @@ export function makeGoalDepositLedgerIds(depositId: string): GoalDepositLedgerId
   return {
     spendableId: `goal_deposit_${normalized}_spendable`,
     goalId: `goal_deposit_${normalized}_goal`
+  };
+}
+
+export function makeCashoutSpendableLedgerId(cashoutId: string): string {
+  return `cashout_${requireNonEmptyId(cashoutId, 'cashoutId')}_spendable`;
+}
+
+export function makeCashoutVaultLedgerId(cashoutId: string): string {
+  return `cashout_${requireNonEmptyId(cashoutId, 'cashoutId')}_vault`;
+}
+
+export function computeCashoutVaultSplit(amountCents: number, vaultPct: number): CashoutVaultSplit {
+  assertCents(amountCents);
+  if (amountCents <= 0) {
+    throw new RangeError(
+      `Cash-out amount must be a positive integer of cents, got ${amountCents}.`
+    );
+  }
+  if (
+    typeof vaultPct !== 'number' ||
+    !Number.isInteger(vaultPct) ||
+    vaultPct < 0 ||
+    vaultPct > 100
+  ) {
+    throw new RangeError(`Vault percentage must be an integer between 0 and 100, got ${vaultPct}.`);
+  }
+
+  const vaultShareCents = Math.floor((amountCents * vaultPct) / 100);
+  const kidCashCents = amountCents - vaultShareCents;
+
+  return {
+    amountCents,
+    vaultPct,
+    vaultShareCents,
+    kidCashCents
   };
 }
 

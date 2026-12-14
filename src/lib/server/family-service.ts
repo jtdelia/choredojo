@@ -1,8 +1,14 @@
 import { randomUUID } from 'node:crypto';
 import { formatPinLockoutMessage } from '$lib/pin-lockout';
 import {
+  createCashoutMethods,
+  type ApproveCashoutServiceResult,
+  type CashoutServiceMethods
+} from './cashout-service';
+import {
   createCoreLoopMethods,
   type ActiveKidAccessContext,
+  type ApprovalCashoutItemView,
   type ApprovalCompletionItemView,
   type ApprovalRequestItemView,
   type ApprovalsQueueView,
@@ -583,11 +589,19 @@ export type {
   KidWalletPendingCashoutView,
   KidWalletSummaryView,
   KidWalletView,
-  WalletServiceMethods
+  WalletServiceMethods,
+  ApprovalCashoutItemView,
+  ApproveCashoutServiceResult,
+  CashoutServiceMethods
 };
 
 export interface FamilyService
-  extends CoreLoopServiceMethods, HabitsServiceMethods, WalletServiceMethods, GoalsServiceMethods {
+  extends
+    CoreLoopServiceMethods,
+    HabitsServiceMethods,
+    WalletServiceMethods,
+    GoalsServiceMethods,
+    CashoutServiceMethods {
   getFamilyStatus(): Promise<FamilyStatus>;
   getRevision(): Promise<FamilyRevision>;
   addLocalDays(day: LocalDay, deltaDays: number): LocalDay;
@@ -1236,11 +1250,22 @@ export function createFamilyService(deps: FamilyServiceDependencies): FamilyServ
     requireActiveKidAccess
   });
 
+  const cashout = createCashoutMethods({
+    store: deps.store,
+    clock: deps.clock,
+    createError: (code, message) => new FamilyServiceError(code, message),
+    requireStoreMethod: (method) => requireStoreMethod(deps.store, method),
+    requireActiveKidAccess,
+    requireParentAccess,
+    toMemberView
+  });
+
   return {
     ...coreLoop,
     ...habits,
     ...wallet,
     ...goals,
+    ...cashout,
     async getFamilyStatus(): Promise<FamilyStatus> {
       const family = await deps.store.getFamily();
       const now = deps.clock.now();

@@ -4,6 +4,7 @@
   import type { Pathname } from '$app/types';
   import { onDestroy } from 'svelte';
   import { SvelteSet } from 'svelte/reactivity';
+  import CashoutApprovalCard from '$lib/components/approvals/CashoutApprovalCard.svelte';
   import CompletionApprovalCard from '$lib/components/approvals/CompletionApprovalCard.svelte';
   import RequestApprovalCard from '$lib/components/approvals/RequestApprovalCard.svelte';
   import SendBackReasonSheet from '$lib/components/approvals/SendBackReasonSheet.svelte';
@@ -16,6 +17,7 @@
   import MemberAvatar from '$lib/components/MemberAvatar.svelte';
   import { UndoToast, createUndoQueue, formatUsdCents } from '$lib/components/ui';
   import type {
+    ApprovalCashoutItemView,
     ApprovalCompletionItemView,
     ApprovalRequestItemView
   } from '$lib/server/family-service';
@@ -26,6 +28,7 @@
   const undoQueue = createUndoQueue();
   const hiddenCompletionIds = new SvelteSet<string>();
   const hiddenRequestIds = new SvelteSet<string>();
+  const hiddenCashoutIds = new SvelteSet<string>();
 
   let destroyed = false;
   let actionError = $state<string | null>(null);
@@ -50,10 +53,13 @@
     }))
   );
   const visibleRequests = $derived(data.requests.filter((item) => !hiddenRequestIds.has(item.id)));
+  const visibleCashouts = $derived(data.cashouts.filter((item) => !hiddenCashoutIds.has(item.id)));
   const visibleCompletionsTotalCents = $derived(
     visibleCompletions.reduce((sum, item) => sum + item.rewardCents, 0)
   );
-  const isQueueEmpty = $derived(visibleCompletions.length === 0 && visibleRequests.length === 0);
+  const isQueueEmpty = $derived(
+    visibleCompletions.length === 0 && visibleRequests.length === 0 && visibleCashouts.length === 0
+  );
   const activeKid = $derived(
     data.kidFilter ? (data.kids.find((kid) => kid.id === data.kidFilter) ?? null) : null
   );
@@ -74,16 +80,21 @@
     payload: ApprovalApiPayload;
     hideCompletionIds?: readonly string[];
     hideRequestIds?: readonly string[];
+    hideCashoutIds?: readonly string[];
   }): void {
     actionError = null;
     const compIds = options.hideCompletionIds ?? [];
     const reqIds = options.hideRequestIds ?? [];
+    const cashoutIds = options.hideCashoutIds ?? [];
 
     for (const id of compIds) {
       hiddenCompletionIds.add(id);
     }
     for (const id of reqIds) {
       hiddenRequestIds.add(id);
+    }
+    for (const id of cashoutIds) {
+      hiddenCashoutIds.add(id);
     }
 
     const restore = () => {
@@ -92,6 +103,9 @@
       }
       for (const id of reqIds) {
         hiddenRequestIds.delete(id);
+      }
+      for (const id of cashoutIds) {
+        hiddenCashoutIds.delete(id);
       }
     };
 
@@ -236,6 +250,30 @@
       hideRequestIds: [item.id]
     });
   }
+
+  function handleApproveCashout(item: ApprovalCashoutItemView): void {
+    queueApprovalAction({
+      id: `cashout:${item.id}`,
+      label: `Approved ${item.kidName}'s ${formatUsdCents(item.amountCents)} cash-out (${formatUsdCents(item.kidCashCents)} cash · ${formatUsdCents(item.vaultShareCents)} Vault)`,
+      payload: {
+        action: 'approveCashout',
+        cashoutId: item.id
+      },
+      hideCashoutIds: [item.id]
+    });
+  }
+
+  function handleDenyCashout(item: ApprovalCashoutItemView): void {
+    queueApprovalAction({
+      id: `cashout:${item.id}`,
+      label: `Denied ${item.kidName}'s ${formatUsdCents(item.amountCents)} cash-out`,
+      payload: {
+        action: 'denyCashout',
+        cashoutId: item.id
+      },
+      hideCashoutIds: [item.id]
+    });
+  }
 </script>
 
 <svelte:head>
@@ -247,7 +285,8 @@
     <div class="min-w-0">
       <h1 class="text-2xl font-bold tracking-tight text-ink">Approvals</h1>
       <p class="mt-1 text-sm text-ink-secondary">
-        Review completed chores and kid requests. Swipe right to approve or left to send back.
+        Review completed chores, cash-outs, and kid requests. Swipe right to approve or left to send
+        back or deny.
       </p>
     </div>
 
@@ -359,6 +398,31 @@
               today={data.today}
               onApprove={handleApproveCompletion}
               onSendBack={handleOpenSendBack}
+            />
+          {/each}
+        </div>
+      </section>
+    {/if}
+
+    {#if visibleCashouts.length > 0}
+      <section
+        aria-labelledby="cashouts-heading"
+        data-testid="approvals-cashouts-section"
+        class="space-y-3"
+      >
+        <h2
+          id="cashouts-heading"
+          class="text-sm font-bold tracking-wide text-ink-secondary uppercase"
+        >
+          Cash-outs ({visibleCashouts.length})
+        </h2>
+
+        <div class="space-y-3">
+          {#each visibleCashouts as item (item.id)}
+            <CashoutApprovalCard
+              {item}
+              onApprove={handleApproveCashout}
+              onDeny={handleDenyCashout}
             />
           {/each}
         </div>

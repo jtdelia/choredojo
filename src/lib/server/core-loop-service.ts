@@ -377,6 +377,13 @@ export interface CoreLoopRuntimeContext {
     now: Date
   ) => Promise<ParentAccessContext | null>;
   toMemberView: (record: MemberRecord, now: Date) => MemberView;
+  onChoreChecked?: (event: {
+    kid: MemberRecord;
+    completion: CompletionRecord;
+    family: FamilyRecord;
+    now: Date;
+  }) => Promise<void>;
+  onKidEarnedMoney?: (event: { kid?: MemberRecord; kidId: string; now: Date }) => Promise<void>;
   onPastDayCompletionSentBack?: (event: {
     kidId: string;
     date: LocalDay;
@@ -1061,12 +1068,13 @@ export function createCoreLoopMethods(ctx: CoreLoopRuntimeContext): CoreLoopServ
       choreId: string
     ): Promise<CompletionRecord> {
       const now = ctx.clock.now();
-      const { kid, today } = await ctx.requireActiveKidAccess(session, now);
+      const { kid, family, today } = await ctx.requireActiveKidAccess(session, now);
       const validChoreId = requireNonEmptyId(choreId, 'Chore ID', ctx.createError);
 
       const submitCompletion = ctx.requireStoreMethod('submitCompletion');
+      let completion: CompletionRecord;
       try {
-        return await submitCompletion({
+        completion = await submitCompletion({
           choreId: validChoreId,
           kidId: kid.id,
           date: today,
@@ -1075,6 +1083,12 @@ export function createCoreLoopMethods(ctx: CoreLoopRuntimeContext): CoreLoopServ
       } catch (error) {
         throw mapStoreError(error, ctx.createError);
       }
+
+      if (ctx.onChoreChecked) {
+        await ctx.onChoreChecked({ kid, completion, family, now });
+      }
+
+      return completion;
     },
 
     async undoCompletion(
@@ -1107,22 +1121,28 @@ export function createCoreLoopMethods(ctx: CoreLoopRuntimeContext): CoreLoopServ
       const expectation = normalizeCompletionVersionExpectation(options, ctx.createError);
 
       const approveCompletion = ctx.requireStoreMethod('approveCompletion');
+      let result;
       try {
-        const result = await approveCompletion({
+        result = await approveCompletion({
           completionId: validCompletionId,
           decidedBy: actor.id,
           decidedAt: now.toISOString(),
           ...expectation
         });
-        return {
-          completion: result.completion,
-          ledgerEntry: result.ledgerEntry,
-          celebration: result.celebration,
-          member: ctx.toMemberView(result.member, now)
-        };
       } catch (error) {
         throw mapStoreError(error, ctx.createError);
       }
+
+      if (ctx.onKidEarnedMoney) {
+        await ctx.onKidEarnedMoney({ kid: result.member, kidId: result.member.id, now });
+      }
+
+      return {
+        completion: result.completion,
+        ledgerEntry: result.ledgerEntry,
+        celebration: result.celebration,
+        member: ctx.toMemberView(result.member, now)
+      };
     },
 
     async sendBackCompletion(
@@ -1233,6 +1253,7 @@ export function createCoreLoopMethods(ctx: CoreLoopRuntimeContext): CoreLoopServ
 
       const decidedAt = now.toISOString();
       const completionIds: string[] = [];
+      const approvedKids = new Map<string, MemberRecord>();
       let totalCents = 0;
 
       for (const target of targets) {
@@ -1246,6 +1267,7 @@ export function createCoreLoopMethods(ctx: CoreLoopRuntimeContext): CoreLoopServ
           });
           completionIds.push(result.completion.id);
           totalCents += result.completion.rewardCents;
+          approvedKids.set(result.member.id, result.member);
         } catch (error) {
           if (
             error instanceof StoreError &&
@@ -1257,6 +1279,12 @@ export function createCoreLoopMethods(ctx: CoreLoopRuntimeContext): CoreLoopServ
             continue;
           }
           throw mapStoreError(error, ctx.createError);
+        }
+      }
+
+      if (ctx.onKidEarnedMoney) {
+        for (const member of approvedKids.values()) {
+          await ctx.onKidEarnedMoney({ kid: member, kidId: member.id, now });
         }
       }
 
@@ -1346,22 +1374,28 @@ export function createCoreLoopMethods(ctx: CoreLoopRuntimeContext): CoreLoopServ
       }
 
       const approveDidRequest = ctx.requireStoreMethod('approveDidRequest');
+      let result;
       try {
-        const result = await approveDidRequest({
+        result = await approveDidRequest({
           requestId: validRequestId,
           decidedBy: actor.id,
           decidedAt: now.toISOString(),
           approvedAmountCents: amountCents
         });
-        return {
-          request: result.request,
-          ledgerEntry: result.ledgerEntry,
-          celebration: result.celebration,
-          member: ctx.toMemberView(result.member, now)
-        };
       } catch (error) {
         throw mapStoreError(error, ctx.createError);
       }
+
+      if (ctx.onKidEarnedMoney) {
+        await ctx.onKidEarnedMoney({ kid: result.member, kidId: result.member.id, now });
+      }
+
+      return {
+        request: result.request,
+        ledgerEntry: result.ledgerEntry,
+        celebration: result.celebration,
+        member: ctx.toMemberView(result.member, now)
+      };
     },
 
     async convertWantRequestToChore(

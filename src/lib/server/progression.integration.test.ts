@@ -279,6 +279,20 @@ describe('Phase 5 progression (emulator integration)', () => {
     expect(progress.beltLadder.find((s) => s.isCurrent)?.id).toBe('orange');
     expect(progress.beltLadder.find((s) => s.isNext)?.id).toBe('green');
 
+    // Badges in the 30-day weekday-only noon fixture: first_dollar, streak_5, streak_7 earned;
+    // super_saver, early_bird, and all_week (weekends had due=0) remain upcoming.
+    expect(progress.badges).toHaveLength(6);
+    expect(progress.badges.filter((b) => b.earned).map((b) => b.key)).toEqual([
+      'first_dollar',
+      'streak_5',
+      'streak_7'
+    ]);
+    expect(progress.badges.filter((b) => !b.earned).map((b) => b.key)).toEqual([
+      'super_saver',
+      'early_bird',
+      'all_week'
+    ]);
+
     // Kid Home live Today and Belt tiles reflect real progression and unseen Belt Celebrations
     const home = await service.getKidHomeView(rileySession);
     expect(home.todayTile.streak).toBe(1);

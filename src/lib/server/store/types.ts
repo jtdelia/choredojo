@@ -919,6 +919,19 @@ export interface ApplyKidProgressionResult {
   badgeCelebrationsCreated: CelebrationRecord[];
 }
 
+export interface AwardKidBadgesInput {
+  kidId: string;
+  newBadges: Readonly<Record<string, string>>;
+  badgeCelebrations: readonly BadgeCelebrationInput[];
+}
+
+export interface AwardKidBadgesResult {
+  member: MemberRecord;
+  awardedKeys: string[];
+  badgeCelebrationsCreated: CelebrationRecord[];
+  changed: boolean;
+}
+
 export interface FamilyStore {
   // Family & live-update revision
   getFamily(): Promise<FamilyRecord | null>;
@@ -1056,6 +1069,7 @@ export interface FamilyStore {
 
   // Progression (Perfect days, Streaks, Belts, Badges)
   applyKidProgressionUpdate(input: ApplyKidProgressionInput): Promise<ApplyKidProgressionResult>;
+  awardKidBadges(input: AwardKidBadgesInput): Promise<AwardKidBadgesResult>;
 
   // JSON export
   exportAllFamilyData(): Promise<FamilyDataExport>;

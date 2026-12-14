@@ -22,6 +22,30 @@ export {
   type AccentTokens
 } from './appearance';
 export {
+  ALL_WEEK_PERFECT_DAYS,
+  BADGE_CATALOG,
+  BADGE_KEYS,
+  computeActiveGoalsTotalCents,
+  computeLifetimeEarningsCents,
+  EARLY_BIRD_CUTOFF_HOUR,
+  evaluateNewBadges,
+  FIRST_DOLLAR_THRESHOLD_CENTS,
+  getBadgeDefinition,
+  hasPerfectMondaySundayWeek,
+  isBadgeEarningLedgerEntry,
+  isBeforeEarlyBirdCutoff,
+  isValidBadgeKey,
+  makeBadgeCelebrationId,
+  STREAK_5_THRESHOLD_DAYS,
+  STREAK_7_THRESHOLD_DAYS,
+  SUPER_SAVER_THRESHOLD_CENTS,
+  type BadgeDayRecordInput,
+  type BadgeDefinition,
+  type BadgeGoalInput,
+  type BadgeKey,
+  type EvaluateNewBadgesInput
+} from './badges';
+export {
   assertValidBeltLadder,
   BELT_IDS,
   cloneDefaultBeltLadder,
@@ -112,6 +136,7 @@ export {
   compareLocalDays,
   DEFAULT_TIMEZONE,
   getLocalDayWeekday,
+  getLocalHour,
   parseLocalDay,
   resolveTimeZone,
   toLocalDay,

@@ -256,6 +256,110 @@ describe('kid home helpers', () => {
         }
       ]);
     });
+
+    it('formats badge celebrations using badgeName, description, and optional icon', () => {
+      const singleBadge: CelebrationRecord[] = [
+        {
+          id: 'badge_kid-1_early_bird',
+          kidId: 'kid-1',
+          kind: 'badge',
+          createdAt: '2026-06-15T14:30:00.000Z',
+          payload: {
+            badgeKey: 'early_bird',
+            badgeName: 'Early bird',
+            description: 'Check off a chore before 8:00 AM.',
+            icon: '🌅'
+          }
+        }
+      ];
+
+      const singleSummary = summarizeCelebrations(singleBadge);
+      expect(singleSummary.title).toBe('New badge earned!');
+      expect(singleSummary.description).toBe('You unlocked a milestone badge.');
+      expect(singleSummary.oldBalanceCents).toBeUndefined();
+      expect(singleSummary.items).toEqual([
+        {
+          id: 'badge_kid-1_early_bird',
+          kind: 'badge',
+          title: 'Early bird',
+          subtitle: 'Check off a chore before 8:00 AM.',
+          icon: '🌅'
+        }
+      ]);
+
+      const multipleBadges: CelebrationRecord[] = [
+        ...singleBadge,
+        {
+          id: 'badge_kid-1_first_dollar',
+          kidId: 'kid-1',
+          kind: 'badge',
+          createdAt: '2026-06-15T16:00:00.000Z',
+          payload: {
+            badgeKey: 'first_dollar',
+            badgeName: 'First dollar',
+            description: 'Earn $1.00 or more in total.'
+          }
+        }
+      ];
+
+      const multiSummary = summarizeCelebrations(multipleBadges);
+      expect(multiSummary.title).toBe('New badges earned!');
+      expect(multiSummary.description).toBe('You unlocked 2 milestone badges.');
+      expect(multiSummary.items).toHaveLength(2);
+    });
+
+    it('keeps Nice work! title when approval and badge celebrations arrive together', () => {
+      const mixed: CelebrationRecord[] = [
+        {
+          id: 'cel-approval',
+          kidId: 'kid-1',
+          kind: 'approval',
+          createdAt: '2026-06-15T18:00:00.000Z',
+          payload: {
+            source: 'completion',
+            refId: 'comp-1',
+            title: 'Mow lawn',
+            amountCents: 150,
+            oldBalanceCents: 0,
+            newBalanceCents: 150
+          }
+        },
+        {
+          id: 'badge_kid-1_first_dollar',
+          kidId: 'kid-1',
+          kind: 'badge',
+          createdAt: '2026-06-15T18:00:00.000Z',
+          payload: {
+            badgeKey: 'first_dollar',
+            badgeName: 'First dollar',
+            description: 'Earn $1.00 or more in total.',
+            icon: '💵'
+          }
+        }
+      ];
+
+      const summary = summarizeCelebrations(mixed);
+      expect(summary.title).toBe('Nice work!');
+      expect(summary.description).toBe('Your approval and a new badge are in.');
+      expect(summary.oldBalanceCents).toBe(0);
+      expect(summary.newBalanceCents).toBe(150);
+      expect(summary.items).toEqual([
+        {
+          id: 'cel-approval',
+          kind: 'approval',
+          title: 'Mow lawn',
+          subtitle: 'Chore approved',
+          amountCents: 150
+        },
+        {
+          id: 'badge_kid-1_first_dollar',
+          kind: 'badge',
+          title: 'First dollar',
+          subtitle: 'Earn $1.00 or more in total.',
+          icon: '💵'
+        }
+      ]);
+    });
   });
 
   describe('parseCelebrationIdsFromFormData', () => {

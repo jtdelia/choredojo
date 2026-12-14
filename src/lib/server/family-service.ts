@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { formatPinLockoutMessage } from '$lib/pin-lockout';
+import { createBadgesController } from './badges-service';
 import {
   createBoardMethods,
   type BoardServiceMethods,
@@ -1309,6 +1310,12 @@ export function createFamilyService(deps: FamilyServiceDependencies): FamilyServ
     };
   }
 
+  const badges = createBadgesController({
+    store: deps.store,
+    createError: (code, message) => new FamilyServiceError(code, message),
+    requireStoreMethod: (method) => requireStoreMethod(deps.store, method)
+  });
+
   const progression = createProgressionController({
     store: deps.store,
     clock: deps.clock,
@@ -1316,7 +1323,12 @@ export function createFamilyService(deps: FamilyServiceDependencies): FamilyServ
     requireStoreMethod: (method) => requireStoreMethod(deps.store, method),
     requireActiveKidAccess,
     tryParentAccess,
-    onKidProgressionUpdated: deps.onKidProgressionUpdated
+    onKidProgressionUpdated: async (event) => {
+      await badges.handleKidProgressionUpdated(event);
+      if (deps.onKidProgressionUpdated) {
+        await deps.onKidProgressionUpdated(event);
+      }
+    }
   });
 
   const coreLoop = createCoreLoopMethods({
@@ -1329,6 +1341,12 @@ export function createFamilyService(deps: FamilyServiceDependencies): FamilyServ
     requireActiveKidAccess,
     tryParentAccess,
     toMemberView,
+    onChoreChecked: async (event) => {
+      await badges.handleChoreChecked(event);
+    },
+    onKidEarnedMoney: async (event) => {
+      await badges.handleKidEarnedMoney(event);
+    },
     onPastDayCompletionSentBack: async (event) => {
       await progression.recalculateKidProgression(event.kidId, event.now);
     }
@@ -1367,7 +1385,10 @@ export function createFamilyService(deps: FamilyServiceDependencies): FamilyServ
     requireLiveSession,
     requireParentAccess,
     requireActiveKidAccess,
-    toMemberView
+    toMemberView,
+    onKidGoalBalanceChanged: async (event) => {
+      await badges.handleKidGoalBalanceChanged(event);
+    }
   });
 
   const cashout = createCashoutMethods({
@@ -1400,6 +1421,9 @@ export function createFamilyService(deps: FamilyServiceDependencies): FamilyServ
       if (deps.onProgressionDay) {
         await deps.onProgressionDay(hookCtx);
       }
+    },
+    onAllowancePaid: async (event) => {
+      await badges.handleKidEarnedMoney({ kidId: event.kidId, now: event.now });
     },
     logger: deps.logger
   });

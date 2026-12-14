@@ -1,7 +1,11 @@
 import { isHttpError, isRedirect } from '@sveltejs/kit';
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import { createGoogleIdTokenVerifier } from '$lib/server/auth';
-import { createFamilyService, type FamilyService } from '$lib/server/family-service';
+import {
+  createFamilyService,
+  type FamilyService,
+  type KidProgressView
+} from '$lib/server/family-service';
 import { createFamilyStore, disposeRuntimeAdminApp } from '$lib/server/store';
 import { createFakeClock, type FakeClock } from '$lib/server/testing/clock';
 import {
@@ -168,14 +172,26 @@ describe('/progress server load (integration)', () => {
       throw new Error('Expected /progress load data for Riley');
     }
 
-    expect(rileyData.progress.kid.id).toBe(riley.id);
-    expect(rileyData.progress.perfectDays).toBe(1);
-    expect(rileyData.progress.streak).toEqual({ current: 1, best: 1 });
-    expect(rileyData.progress.beltProgress.belt).toBe('white');
-    expect(rileyData.progress.beltProgress.daysToNextBelt).toBe(6);
-    expect(rileyData.progress.weekly.totalEarnedCents).toBe(250);
-    expect(rileyData.progress.weekly.missedCents).toBe(50);
-    expect(rileyData.progress.weekly.days).toHaveLength(7);
+    const progress: KidProgressView = rileyData.progress;
+    expect(progress.kid.id).toBe(riley.id);
+    expect(progress.perfectDays).toBe(1);
+    expect(progress.streak).toEqual({ current: 1, best: 1 });
+    expect(progress.beltProgress.belt).toBe('white');
+    expect(progress.beltProgress.daysToNextBelt).toBe(6);
+    expect(progress.weekly.totalEarnedCents).toBe(250);
+    expect(progress.weekly.missedCents).toBe(50);
+    expect(progress.weekly.days).toHaveLength(7);
+    expect(progress.badges).toHaveLength(6);
+    expect(progress.badges.find((b) => b.key === 'first_dollar')).toMatchObject({
+      name: 'First dollar',
+      earned: true
+    });
+    expect(progress.badges.find((b) => b.key === 'first_dollar')?.earnedAt).toBeTruthy();
+    expect(progress.badges.find((b) => b.key === 'streak_5')).toMatchObject({
+      name: '5-day streak',
+      earned: false,
+      earnedAt: null
+    });
 
     // Unauthenticated redirects to /login
     let unauthThrown: unknown = null;

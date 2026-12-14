@@ -58,6 +58,12 @@ export interface RolloverRuntimeContext {
   requireStoreMethod: <K extends keyof FamilyStore>(method: K) => FamilyStore[K];
   reconcileFamilyLedgers: () => Promise<LedgerReconciliationResult>;
   onProgressionDay?: RolloverProgressionHook;
+  onAllowancePaid?: (event: {
+    kidId: string;
+    date: LocalDay;
+    amountCents: number;
+    now: Date;
+  }) => Promise<void>;
   logger?: RolloverLogger;
 }
 
@@ -249,6 +255,14 @@ export function createRolloverMethods(ctx: RolloverRuntimeContext): RolloverServ
             if (paid.created && paid.paidCents > 0) {
               allowancesPaidCount += 1;
               allowancesPaidCents += paid.paidCents;
+              if (ctx.onAllowancePaid) {
+                await ctx.onAllowancePaid({
+                  kidId: payment.kidId,
+                  date: allowanceDate,
+                  amountCents: paid.paidCents,
+                  now
+                });
+              }
             }
           }
           await recordJobRunIfAbsent({ step: 'allowance', date: allowanceDate, ranAt: nowIso });
@@ -296,6 +310,14 @@ export function createRolloverMethods(ctx: RolloverRuntimeContext): RolloverServ
           if (paid.created && paid.paidCents > 0) {
             totalAllowancesPaidCount += 1;
             totalAllowancesPaidCents += paid.paidCents;
+            if (ctx.onAllowancePaid) {
+              await ctx.onAllowancePaid({
+                kidId: payment.kidId,
+                date: today,
+                amountCents: paid.paidCents,
+                now
+              });
+            }
           }
         }
         await recordJobRunIfAbsent({ step: 'allowance', date: today, ranAt: nowIso });

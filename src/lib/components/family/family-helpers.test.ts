@@ -5,13 +5,18 @@ import {
   describeDeviceSession,
   formatAllowanceCentsForInput,
   formatAllowanceSummary,
+  formatCentsForDollarInput,
+  formatMoneyRulesSummary,
   formatPinStatus,
   formatTimestampInTimezone,
   getSupportedTimeZones,
   parseAllowanceDollarInput,
   parseBeltLadderFormData,
+  parseMinCashoutDollarInput,
   parseOptionalKidAgeInput,
-  parsePaydayInput
+  parsePaydayInput,
+  parsePositiveDollarInput,
+  parseVaultPctInput
 } from './family-helpers';
 
 describe('family-helpers', () => {
@@ -218,5 +223,52 @@ describe('family-helpers', () => {
     expect(parsePaydayInput('7').ok).toBe(false);
     expect(parsePaydayInput('5.5').ok).toBe(false);
     expect(parsePaydayInput('Friday').ok).toBe(false);
+  });
+
+  it('parses and formats money rules, Vault, and adjustment inputs cleanly', () => {
+    expect(formatCentsForDollarInput(0)).toBe('0.00');
+    expect(formatCentsForDollarInput(500)).toBe('5.00');
+    expect(formatCentsForDollarInput(1250)).toBe('12.50');
+
+    expect(
+      formatMoneyRulesSummary({ vaultPct: 20, minCashoutCents: 0, allowNegative: false })
+    ).toBe('Vault 20% · No min cash-out');
+    expect(
+      formatMoneyRulesSummary({ vaultPct: 35, minCashoutCents: 500, allowNegative: true })
+    ).toBe('Vault 35% · Min $5.00 · Negative allowed');
+
+    expect(parseVaultPctInput('0')).toEqual({ ok: true, vaultPct: 0 });
+    expect(parseVaultPctInput('20')).toEqual({ ok: true, vaultPct: 20 });
+    expect(parseVaultPctInput('100')).toEqual({ ok: true, vaultPct: 100 });
+    expect(parseVaultPctInput('').ok).toBe(false);
+    expect(parseVaultPctInput('-1').ok).toBe(false);
+    expect(parseVaultPctInput('101').ok).toBe(false);
+    expect(parseVaultPctInput('20.5').ok).toBe(false);
+    expect(parseVaultPctInput('abc').ok).toBe(false);
+
+    expect(parseMinCashoutDollarInput('0')).toEqual({ ok: true, cents: 0 });
+    expect(parseMinCashoutDollarInput('0.00')).toEqual({ ok: true, cents: 0 });
+    expect(parseMinCashoutDollarInput('$5.00')).toEqual({ ok: true, cents: 500 });
+    expect(parseMinCashoutDollarInput('1000.00')).toEqual({ ok: true, cents: 100_000 });
+    expect(parseMinCashoutDollarInput('').ok).toBe(false);
+    expect(parseMinCashoutDollarInput('-1.00').ok).toBe(false);
+    expect(parseMinCashoutDollarInput('1000.01').ok).toBe(false);
+    expect(parseMinCashoutDollarInput('5.123').ok).toBe(false);
+
+    expect(
+      parsePositiveDollarInput('0.01', { label: 'Adjustment amount', maxCents: 100_000 })
+    ).toEqual({
+      ok: true,
+      cents: 1
+    });
+    expect(parsePositiveDollarInput('$2.50', { label: 'Vault amount' })).toEqual({
+      ok: true,
+      cents: 250
+    });
+    expect(parsePositiveDollarInput('0', { label: 'Vault amount' }).ok).toBe(false);
+    expect(parsePositiveDollarInput('-2.00', { label: 'Vault amount' }).ok).toBe(false);
+    expect(
+      parsePositiveDollarInput('1000.01', { label: 'Adjustment amount', maxCents: 100_000 }).ok
+    ).toBe(false);
   });
 });

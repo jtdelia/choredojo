@@ -3,7 +3,11 @@ import {
   computeKidAvailableCents,
   computeKidTotalBalanceCents,
   makeCompletionLedgerId,
+  makeParentAdjustmentLedgerId,
   makeRequestLedgerId,
+  makeVaultPayoutLedgerId,
+  makeVaultReleaseInLedgerId,
+  makeVaultReleaseOutLedgerId,
   reconcileFamilyLedgers,
   type GoalBalanceLike,
   type LedgerEntryLike,
@@ -11,7 +15,7 @@ import {
 } from './ledger';
 
 describe('ledger idempotency keys and balance calculation (Spec §§3.6, 5.1)', () => {
-  it('builds deterministic ledger document IDs for completions and requests', () => {
+  it('builds deterministic ledger document IDs for completions, requests, Vault actions, and adjustments', () => {
     expect(makeCompletionLedgerId('chore-1_kid-1_2026-06-15')).toBe(
       'completion_chore-1_kid-1_2026-06-15'
     );
@@ -19,9 +23,17 @@ describe('ledger idempotency keys and balance calculation (Spec §§3.6, 5.1)', 
       'completion_chore-1_race_2026-06-15'
     );
     expect(makeRequestLedgerId('req-42')).toBe('request_req-42');
+    expect(makeVaultReleaseOutLedgerId('op-1')).toBe('vault_release_op-1_out');
+    expect(makeVaultReleaseInLedgerId('op-1')).toBe('vault_release_op-1_in');
+    expect(makeVaultPayoutLedgerId('op-2')).toBe('vault_payout_op-2');
+    expect(makeParentAdjustmentLedgerId('op-3')).toBe('adjustment_op-3');
 
     expect(() => makeCompletionLedgerId('  ')).toThrow(RangeError);
     expect(() => makeRequestLedgerId('')).toThrow(RangeError);
+    expect(() => makeVaultReleaseOutLedgerId(' ')).toThrow(RangeError);
+    expect(() => makeVaultReleaseInLedgerId('')).toThrow(RangeError);
+    expect(() => makeVaultPayoutLedgerId('')).toThrow(RangeError);
+    expect(() => makeParentAdjustmentLedgerId('   ')).toThrow(RangeError);
   });
 
   it('computes total kid Balance as spendable + vault + all goals', () => {

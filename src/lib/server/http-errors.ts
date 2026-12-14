@@ -30,6 +30,8 @@ const STORE_ERROR_CODES: Record<StoreErrorCode, true> = {
   request_not_pending: true,
   request_wrong_kind: true,
   ledger_entry_already_exists: true,
+  insufficient_vault_balance: true,
+  negative_balance_not_allowed: true,
   session_not_found: true,
   device_link_already_exists: true,
   device_link_not_found: true,

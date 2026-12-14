@@ -621,6 +621,8 @@ export function mapStoreError(
     case 'request_not_pending':
     case 'request_wrong_kind':
     case 'ledger_entry_already_exists':
+    case 'insufficient_vault_balance':
+    case 'negative_balance_not_allowed':
     case 'member_not_kid':
     case 'member_not_archived':
     case 'member_email_conflict':

@@ -38,6 +38,15 @@ import {
   type UpdateChoreInput
 } from './core-loop-service';
 import {
+  createMoneyAdminMethods,
+  type ManualAdjustmentCommandInput,
+  type ManualAdjustmentServiceResult,
+  type MoneyAdminServiceMethods,
+  type PayoutVaultServiceResult,
+  type ReleaseVaultServiceResult,
+  type VaultActionCommandInput
+} from './money-admin-service';
+import {
   createWalletMethods,
   type KidWalletGoalItemView,
   type KidWalletLedgerEntryView,
@@ -539,10 +548,17 @@ export type {
   KidWalletPendingCashoutView,
   KidWalletSummaryView,
   KidWalletView,
+  ManualAdjustmentCommandInput,
+  ManualAdjustmentServiceResult,
+  MoneyAdminServiceMethods,
+  PayoutVaultServiceResult,
+  ReleaseVaultServiceResult,
+  VaultActionCommandInput,
   WalletServiceMethods
 };
 
-export interface FamilyService extends CoreLoopServiceMethods, WalletServiceMethods {
+export interface FamilyService
+  extends CoreLoopServiceMethods, WalletServiceMethods, MoneyAdminServiceMethods {
   getFamilyStatus(): Promise<FamilyStatus>;
   getRevision(): Promise<FamilyRevision>;
   addLocalDays(day: LocalDay, deltaDays: number): LocalDay;
@@ -1171,9 +1187,19 @@ export function createFamilyService(deps: FamilyServiceDependencies): FamilyServ
     tryParentAccess
   });
 
+  const moneyAdmin = createMoneyAdminMethods({
+    store: deps.store,
+    clock: deps.clock,
+    createError: (code, message) => new FamilyServiceError(code, message),
+    requireStoreMethod: (method) => requireStoreMethod(deps.store, method),
+    requireParentAccess,
+    toMemberView
+  });
+
   return {
     ...coreLoop,
     ...wallet,
+    ...moneyAdmin,
     async getFamilyStatus(): Promise<FamilyStatus> {
       const family = await deps.store.getFamily();
       const now = deps.clock.now();

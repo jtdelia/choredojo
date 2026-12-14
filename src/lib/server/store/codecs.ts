@@ -4,6 +4,7 @@ import {
   assertValidBeltLadder,
   cloneDefaultBeltLadder,
   DEFAULT_ACCENT_COLOR,
+  DEFAULT_VAULT_PCT,
   isValidBeltId,
   isValidWeekday,
   normalizeEmail,
@@ -43,7 +44,7 @@ import {
   type SessionRecord
 } from './types';
 
-export const DEFAULT_VAULT_PCT = 20;
+export { DEFAULT_VAULT_PCT };
 
 export const VALID_LEDGER_KINDS = new Set<LedgerEntryKind>([
   'chore_reward',

@@ -9,6 +9,7 @@ import type {
   LedgerEntryKind,
   LedgerPlace,
   LocalDay,
+  ManualAdjustmentDirection,
   MemberRole,
   PendingChoreAssignment,
   PinLockoutState,
@@ -62,6 +63,8 @@ export type StoreErrorCode =
   | 'request_not_pending'
   | 'request_wrong_kind'
   | 'ledger_entry_already_exists'
+  | 'insufficient_vault_balance'
+  | 'negative_balance_not_allowed'
   | 'session_not_found'
   | 'device_link_already_exists'
   | 'device_link_not_found'
@@ -518,6 +521,57 @@ export interface ListCashoutsOptions {
   status?: CashoutStatus;
 }
 
+export interface UpdateKidMoneyRulesInput {
+  kidId: string;
+  vaultPct: number;
+  minCashoutCents: number;
+  allowNegative: boolean;
+}
+
+export interface ReleaseVaultToSpendableInput {
+  kidId: string;
+  amountCents: number;
+  by: string;
+  at: string;
+  operationId?: string;
+  note?: string;
+}
+
+export interface ReleaseVaultToSpendableResult {
+  member: MemberRecord;
+  vaultOutEntry: LedgerEntryRecord;
+  spendableInEntry: LedgerEntryRecord;
+}
+
+export interface PayoutVaultInput {
+  kidId: string;
+  amountCents: number;
+  by: string;
+  at: string;
+  operationId?: string;
+  note?: string;
+}
+
+export interface PayoutVaultResult {
+  member: MemberRecord;
+  ledgerEntry: LedgerEntryRecord;
+}
+
+export interface ApplyManualAdjustmentInput {
+  kidId: string;
+  direction: ManualAdjustmentDirection;
+  amountCents: number;
+  note: string;
+  by: string;
+  at: string;
+  operationId?: string;
+}
+
+export interface ApplyManualAdjustmentResult {
+  member: MemberRecord;
+  ledgerEntry: LedgerEntryRecord;
+}
+
 export interface CreateHabitInput {
   id?: string;
   name: string;
@@ -661,6 +715,14 @@ export interface FamilyStore {
   listLedgerEntries(options?: ListLedgerEntriesOptions): Promise<LedgerEntryRecord[]>;
   listGoals(options?: ListGoalsOptions): Promise<GoalRecord[]>;
   listCashouts(options?: ListCashoutsOptions): Promise<CashoutRecord[]>;
+
+  // Parent money rules, Vault actions & manual adjustments
+  updateKidMoneyRules(input: UpdateKidMoneyRulesInput): Promise<MemberRecord>;
+  releaseVaultToSpendable(
+    input: ReleaseVaultToSpendableInput
+  ): Promise<ReleaseVaultToSpendableResult>;
+  payoutVault(input: PayoutVaultInput): Promise<PayoutVaultResult>;
+  applyManualAdjustment(input: ApplyManualAdjustmentInput): Promise<ApplyManualAdjustmentResult>;
 
   // Sessions
   createSession(input: CreateSessionInput): Promise<SessionRecord>;

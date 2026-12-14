@@ -122,6 +122,22 @@ export function makeRequestLedgerId(requestId: string): string {
   return `request_${requireNonEmptyId(requestId, 'requestId')}`;
 }
 
+export function makeVaultReleaseOutLedgerId(operationId: string): string {
+  return `vault_release_${requireNonEmptyId(operationId, 'operationId')}_out`;
+}
+
+export function makeVaultReleaseInLedgerId(operationId: string): string {
+  return `vault_release_${requireNonEmptyId(operationId, 'operationId')}_in`;
+}
+
+export function makeVaultPayoutLedgerId(operationId: string): string {
+  return `vault_payout_${requireNonEmptyId(operationId, 'operationId')}`;
+}
+
+export function makeParentAdjustmentLedgerId(operationId: string): string {
+  return `adjustment_${requireNonEmptyId(operationId, 'operationId')}`;
+}
+
 export function computeKidTotalBalanceCents(
   spendableCents: number,
   vaultCents: number,

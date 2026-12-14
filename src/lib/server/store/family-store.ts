@@ -9,11 +9,14 @@ import { createFamilyCoreStore } from './family-core-store';
 import { createHabitStore } from './habit-store';
 import { createLedgerStore } from './ledger-store';
 import { createMemberStore } from './member-store';
+import { createMoneyAdminStore } from './money-admin-store';
 import { createRequestStore } from './request-store';
 import type { FamilyStore } from './types';
 
 export { COLLECTIONS, FAMILY_DOC_PATH, StoreError } from './types';
 export type {
+  ApplyManualAdjustmentInput,
+  ApplyManualAdjustmentResult,
   ApprovalCelebrationPayload,
   ApproveCompletionInput,
   ApproveCompletionResult,
@@ -53,10 +56,14 @@ export type {
   MemberAllowance,
   MemberRecord,
   MemberStreak,
+  PayoutVaultInput,
+  PayoutVaultResult,
   RateLimitConsumeResult,
   RedeemDeviceLinkInput,
   RedeemDeviceLinkResult,
   RejectRequestInput,
+  ReleaseVaultToSpendableInput,
+  ReleaseVaultToSpendableResult,
   RequestRecord,
   SendBackCompletionInput,
   SessionRecord,
@@ -67,6 +74,7 @@ export type {
   UndoCompletionInput,
   UpdateChorePatch,
   UpdateFamilySettingsPatch,
+  UpdateKidMoneyRulesInput,
   UpdateMemberPatch,
   UpdateSessionPatch
 } from './types';
@@ -83,6 +91,7 @@ export function createFamilyStore(db?: Firestore): FamilyStore {
     ...createRequestStore(ctx),
     ...createCelebrationStore(ctx),
     ...createLedgerStore(ctx),
+    ...createMoneyAdminStore(ctx),
     ...createAuthStore(ctx),
     ...createExportStore(ctx)
   };

@@ -1,12 +1,18 @@
 import { error as httpError, fail, redirect } from '@sveltejs/kit';
 import { defaultAvatarFromName, type AccentColorId } from '$lib/appearance';
+import { formatUsdCents } from '$lib/components/ui';
 import {
   formatAllowanceSummary,
+  formatMoneyRulesSummary,
   getSupportedTimeZones,
+  MANUAL_ADJUSTMENT_MAX_CENTS,
   parseAllowanceDollarInput,
   parseBeltLadderFormData,
+  parseMinCashoutDollarInput,
   parseOptionalKidAgeInput,
-  parsePaydayInput
+  parsePaydayInput,
+  parsePositiveDollarInput,
+  parseVaultPctInput
 } from '$lib/components/family/family-helpers';
 import {
   getClearSessionCookieOptions,
@@ -26,6 +32,10 @@ type FamilyActionName =
   | 'addKid'
   | 'updateMember'
   | 'updateAllowance'
+  | 'updateMoneyRules'
+  | 'releaseVault'
+  | 'payoutVault'
+  | 'applyAdjustment'
   | 'toggleCelebrations'
   | 'archiveKid'
   | 'deleteArchivedKid'
@@ -307,6 +317,246 @@ export const actions: Actions = {
       };
     } catch (err) {
       return handleActionError('updateAllowance', err, { memberId: kidId });
+    }
+  },
+
+  updateMoneyRules: async ({ request, locals }) => {
+    if (!locals.session) {
+      return fail(401, {
+        action: 'updateMoneyRules' as const,
+        success: false as const,
+        error: 'Authentication required.',
+        code: 'unauthenticated' as const
+      });
+    }
+    if (!locals.session.canAccessParent) {
+      return fail(403, {
+        action: 'updateMoneyRules' as const,
+        success: false as const,
+        error: 'Only a parent can perform this action.',
+        code: 'forbidden' as const
+      });
+    }
+
+    const formData = await request.formData();
+    const kidId = readStringField(formData, 'kidId').trim();
+    const parsedVaultPct = parseVaultPctInput(readStringField(formData, 'vaultPct'));
+    if (!parsedVaultPct.ok) {
+      return fail(400, {
+        action: 'updateMoneyRules' as const,
+        success: false as const,
+        error: parsedVaultPct.error,
+        memberId: kidId
+      });
+    }
+
+    const parsedMinCashout = parseMinCashoutDollarInput(readStringField(formData, 'minCashout'));
+    if (!parsedMinCashout.ok) {
+      return fail(400, {
+        action: 'updateMoneyRules' as const,
+        success: false as const,
+        error: parsedMinCashout.error,
+        memberId: kidId
+      });
+    }
+
+    const allowNegativeRaw = readStringField(formData, 'allowNegative').trim();
+    if (allowNegativeRaw !== 'true' && allowNegativeRaw !== 'false') {
+      return fail(400, {
+        action: 'updateMoneyRules' as const,
+        success: false as const,
+        error: 'Allow negative balance must be on or off.',
+        memberId: kidId
+      });
+    }
+
+    const familyService = locals.familyService ?? getFamilyService();
+    try {
+      const updated = await familyService.updateKidMoneyRules(locals.session, kidId, {
+        vaultPct: parsedVaultPct.vaultPct,
+        minCashoutCents: parsedMinCashout.cents,
+        allowNegative: allowNegativeRaw === 'true'
+      });
+      return {
+        action: 'updateMoneyRules' as const,
+        success: true as const,
+        message: `Updated ${updated.name}'s money rules (${formatMoneyRulesSummary(updated)}).`,
+        memberId: updated.id
+      };
+    } catch (err) {
+      return handleActionError('updateMoneyRules', err, { memberId: kidId });
+    }
+  },
+
+  releaseVault: async ({ request, locals }) => {
+    if (!locals.session) {
+      return fail(401, {
+        action: 'releaseVault' as const,
+        success: false as const,
+        error: 'Authentication required.',
+        code: 'unauthenticated' as const
+      });
+    }
+    if (!locals.session.canAccessParent) {
+      return fail(403, {
+        action: 'releaseVault' as const,
+        success: false as const,
+        error: 'Only a parent can perform this action.',
+        code: 'forbidden' as const
+      });
+    }
+
+    const formData = await request.formData();
+    const kidId = readStringField(formData, 'kidId').trim();
+    const parsedAmount = parsePositiveDollarInput(readStringField(formData, 'amount'), {
+      label: 'Vault release amount'
+    });
+    if (!parsedAmount.ok) {
+      return fail(400, {
+        action: 'releaseVault' as const,
+        success: false as const,
+        error: parsedAmount.error,
+        memberId: kidId
+      });
+    }
+    const note = readStringField(formData, 'note').trim();
+
+    const familyService = locals.familyService ?? getFamilyService();
+    try {
+      const result = await familyService.releaseVaultToSpendable(locals.session, kidId, {
+        amountCents: parsedAmount.cents,
+        note: note.length > 0 ? note : undefined
+      });
+      return {
+        action: 'releaseVault' as const,
+        success: true as const,
+        message: `Released ${formatUsdCents(parsedAmount.cents)} from ${result.member.name}'s Vault to spendable.`,
+        memberId: result.member.id
+      };
+    } catch (err) {
+      return handleActionError('releaseVault', err, { memberId: kidId });
+    }
+  },
+
+  payoutVault: async ({ request, locals }) => {
+    if (!locals.session) {
+      return fail(401, {
+        action: 'payoutVault' as const,
+        success: false as const,
+        error: 'Authentication required.',
+        code: 'unauthenticated' as const
+      });
+    }
+    if (!locals.session.canAccessParent) {
+      return fail(403, {
+        action: 'payoutVault' as const,
+        success: false as const,
+        error: 'Only a parent can perform this action.',
+        code: 'forbidden' as const
+      });
+    }
+
+    const formData = await request.formData();
+    const kidId = readStringField(formData, 'kidId').trim();
+    const parsedAmount = parsePositiveDollarInput(readStringField(formData, 'amount'), {
+      label: 'Vault pay-out amount'
+    });
+    if (!parsedAmount.ok) {
+      return fail(400, {
+        action: 'payoutVault' as const,
+        success: false as const,
+        error: parsedAmount.error,
+        memberId: kidId
+      });
+    }
+    const note = readStringField(formData, 'note').trim();
+
+    const familyService = locals.familyService ?? getFamilyService();
+    try {
+      const result = await familyService.payoutVault(locals.session, kidId, {
+        amountCents: parsedAmount.cents,
+        note: note.length > 0 ? note : undefined
+      });
+      return {
+        action: 'payoutVault' as const,
+        success: true as const,
+        message: `Paid out ${formatUsdCents(parsedAmount.cents)} from ${result.member.name}'s Vault.`,
+        memberId: result.member.id
+      };
+    } catch (err) {
+      return handleActionError('payoutVault', err, { memberId: kidId });
+    }
+  },
+
+  applyAdjustment: async ({ request, locals }) => {
+    if (!locals.session) {
+      return fail(401, {
+        action: 'applyAdjustment' as const,
+        success: false as const,
+        error: 'Authentication required.',
+        code: 'unauthenticated' as const
+      });
+    }
+    if (!locals.session.canAccessParent) {
+      return fail(403, {
+        action: 'applyAdjustment' as const,
+        success: false as const,
+        error: 'Only a parent can perform this action.',
+        code: 'forbidden' as const
+      });
+    }
+
+    const formData = await request.formData();
+    const kidId = readStringField(formData, 'kidId').trim();
+    const directionRaw = readStringField(formData, 'direction').trim();
+    if (directionRaw !== 'credit' && directionRaw !== 'debit') {
+      return fail(400, {
+        action: 'applyAdjustment' as const,
+        success: false as const,
+        error: 'Choose Credit or Debit.',
+        memberId: kidId
+      });
+    }
+
+    const parsedAmount = parsePositiveDollarInput(readStringField(formData, 'amount'), {
+      label: 'Adjustment amount',
+      maxCents: MANUAL_ADJUSTMENT_MAX_CENTS
+    });
+    if (!parsedAmount.ok) {
+      return fail(400, {
+        action: 'applyAdjustment' as const,
+        success: false as const,
+        error: parsedAmount.error,
+        memberId: kidId
+      });
+    }
+
+    const note = readStringField(formData, 'note').trim();
+    if (note.length === 0) {
+      return fail(400, {
+        action: 'applyAdjustment' as const,
+        success: false as const,
+        error: 'A note is required for a manual adjustment.',
+        memberId: kidId
+      });
+    }
+
+    const familyService = locals.familyService ?? getFamilyService();
+    try {
+      const result = await familyService.applyManualAdjustment(locals.session, kidId, {
+        direction: directionRaw,
+        amountCents: parsedAmount.cents,
+        note
+      });
+      const verb = directionRaw === 'credit' ? 'Credited' : 'Debited';
+      return {
+        action: 'applyAdjustment' as const,
+        success: true as const,
+        message: `${verb} ${formatUsdCents(parsedAmount.cents)} ${directionRaw === 'credit' ? 'to' : 'from'} ${result.member.name}'s spendable balance.`,
+        memberId: result.member.id
+      };
+    } catch (err) {
+      return handleActionError('applyAdjustment', err, { memberId: kidId });
     }
   },
 

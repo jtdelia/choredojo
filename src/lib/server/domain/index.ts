@@ -53,7 +53,11 @@ export {
   computeKidAvailableCents,
   computeKidTotalBalanceCents,
   makeCompletionLedgerId,
+  makeParentAdjustmentLedgerId,
   makeRequestLedgerId,
+  makeVaultPayoutLedgerId,
+  makeVaultReleaseInLedgerId,
+  makeVaultReleaseOutLedgerId,
   reconcileFamilyLedgers,
   type CashoutStatus,
   type GoalBalanceLike,
@@ -77,6 +81,26 @@ export {
   type LocalDay
 } from './local-day';
 export { assertCents, formatCents } from './money';
+export {
+  ADJUSTMENT_NOTE_MAX_LENGTH,
+  DEFAULT_VAULT_PCT,
+  MANUAL_ADJUSTMENT_MAX_CENTS,
+  MANUAL_ADJUSTMENT_MIN_CENTS,
+  MIN_CASHOUT_MAX_CENTS,
+  MIN_CASHOUT_MIN_CENTS,
+  validateKidMoneyRulesInput,
+  validateManualAdjustmentInput,
+  validateVaultActionInput,
+  VAULT_PCT_MAX,
+  VAULT_PCT_MIN,
+  type KidMoneyRulesInput,
+  type ManualAdjustmentDirection,
+  type ManualAdjustmentInput,
+  type ValidatedKidMoneyRules,
+  type ValidatedManualAdjustment,
+  type ValidatedVaultAction,
+  type VaultActionInput
+} from './money-rules';
 export {
   CHORE_NAME_MAX_LENGTH,
   CHORE_NAME_MIN_LENGTH,

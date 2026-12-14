@@ -8,7 +8,7 @@ import {
   type MemberView,
   type SessionContext
 } from '$lib/server/family-service';
-import { createFamilyStore, disposeRuntimeAdminApp } from '$lib/server/store';
+import { COLLECTIONS, createFamilyStore, disposeRuntimeAdminApp } from '$lib/server/store';
 import { createFakeClock, type FakeClock } from '$lib/server/testing/clock';
 import {
   clearEmulators,
@@ -801,5 +801,182 @@ describe('/family server load and actions (integration)', () => {
     if (isActionFailure(archivedRes)) {
       expect(archivedRes.status).toBe(409);
     }
+  });
+
+  it('manages per-Kid money rules, Vault release/pay-out, and manual adjustments via /family actions with strict authorization', async () => {
+    const { service } = createHarness();
+    const { setup } = await seedFamily(service);
+    const kidId = setup.kids[0].id;
+
+    // Seed $5.00 in Vault with a matching ledger entry
+    const db = getTestFirestore();
+    await db.runTransaction(async (tx) => {
+      const memberRef = db.collection(COLLECTIONS.members).doc(kidId);
+      tx.update(memberRef, { vaultCents: 500 });
+      tx.create(db.collection(COLLECTIONS.ledger).doc(`seed_family_vault_${kidId}`), {
+        kidId,
+        place: 'vault',
+        amountCents: 500,
+        kind: 'vault_deposit',
+        note: 'Seed Vault',
+        by: setup.parent.id,
+        at: '2026-06-15T17:00:00.000Z'
+      });
+    });
+
+    // Update money rules: Vault 30%, min cash-out $2.50, allowNegative false
+    const rulesReq = makeActionEvent({
+      service,
+      session: setup.session,
+      fields: {
+        kidId,
+        vaultPct: '30',
+        minCashout: '2.50',
+        allowNegative: 'false'
+      }
+    });
+    const rulesRes = await actions.updateMoneyRules(rulesReq.event);
+    expect(isActionFailure(rulesRes)).toBe(false);
+    expect(rulesRes).toMatchObject({
+      action: 'updateMoneyRules',
+      success: true,
+      memberId: kidId
+    });
+
+    const loadedAfterRules = await load({
+      locals: { familyService: service, session: setup.session }
+    } as Parameters<typeof load>[0]);
+    expect(loadedAfterRules?.activeMembers.find((m: MemberView) => m.id === kidId)).toMatchObject({
+      vaultPct: 30,
+      minCashoutCents: 250,
+      allowNegative: false,
+      vaultCents: 500,
+      spendableCents: 0
+    });
+
+    // Bad money rules -> 400
+    for (const badFields of [
+      { kidId, vaultPct: '101', minCashout: '0.00', allowNegative: 'false' },
+      { kidId, vaultPct: '-1', minCashout: '0.00', allowNegative: 'false' },
+      { kidId, vaultPct: '20', minCashout: '-1.00', allowNegative: 'false' },
+      { kidId, vaultPct: '20', minCashout: '0.00', allowNegative: 'maybe' }
+    ]) {
+      const badReq = makeActionEvent({ service, session: setup.session, fields: badFields });
+      const badRes = await actions.updateMoneyRules(badReq.event);
+      expect(isActionFailure(badRes)).toBe(true);
+      if (isActionFailure(badRes)) {
+        expect(badRes.status).toBe(400);
+      }
+    }
+
+    // Release $2.00 from Vault -> spendable $2.00, Vault $3.00
+    const releaseReq = makeActionEvent({
+      service,
+      session: setup.session,
+      fields: { kidId, amount: '2.00', note: 'Camp money' }
+    });
+    const releaseRes = await actions.releaseVault(releaseReq.event);
+    expect(isActionFailure(releaseRes)).toBe(false);
+
+    // Exceeding Vault balance ($3.01) -> 409
+    const overReleaseReq = makeActionEvent({
+      service,
+      session: setup.session,
+      fields: { kidId, amount: '3.01' }
+    });
+    const overReleaseRes = await actions.releaseVault(overReleaseReq.event);
+    expect(isActionFailure(overReleaseRes)).toBe(true);
+    if (isActionFailure(overReleaseRes)) {
+      expect(overReleaseRes.status).toBe(409);
+    }
+
+    // Pay out $1.50 from Vault -> Vault $1.50, spendable still $2.00
+    const payoutReq = makeActionEvent({
+      service,
+      session: setup.session,
+      fields: { kidId, amount: '1.50', note: 'Cash handed over' }
+    });
+    const payoutRes = await actions.payoutVault(payoutReq.event);
+    expect(isActionFailure(payoutRes)).toBe(false);
+
+    // Manual debit $2.50 with allowNegative off -> 409
+    const blockedDebitReq = makeActionEvent({
+      service,
+      session: setup.session,
+      fields: { kidId, direction: 'debit', amount: '2.50', note: 'Overdraw attempt' }
+    });
+    const blockedDebitRes = await actions.applyAdjustment(blockedDebitReq.event);
+    expect(isActionFailure(blockedDebitRes)).toBe(true);
+    if (isActionFailure(blockedDebitRes)) {
+      expect(blockedDebitRes.status).toBe(409);
+    }
+
+    // Missing note -> 400
+    const noNoteReq = makeActionEvent({
+      service,
+      session: setup.session,
+      fields: { kidId, direction: 'credit', amount: '1.00', note: '   ' }
+    });
+    const noNoteRes = await actions.applyAdjustment(noNoteReq.event);
+    expect(isActionFailure(noNoteRes)).toBe(true);
+    if (isActionFailure(noNoteRes)) {
+      expect(noNoteRes.status).toBe(400);
+    }
+
+    // Enable allowNegative and debit $3.00 -> spendable -$1.00
+    await actions.updateMoneyRules(
+      makeActionEvent({
+        service,
+        session: setup.session,
+        fields: { kidId, vaultPct: '30', minCashout: '2.50', allowNegative: 'true' }
+      }).event
+    );
+    const negDebitRes = await actions.applyAdjustment(
+      makeActionEvent({
+        service,
+        session: setup.session,
+        fields: { kidId, direction: 'debit', amount: '3.00', note: 'Broken vase' }
+      }).event
+    );
+    expect(isActionFailure(negDebitRes)).toBe(false);
+
+    const loadedFinal = await load({
+      locals: { familyService: service, session: setup.session }
+    } as Parameters<typeof load>[0]);
+    expect(loadedFinal?.activeMembers.find((m: MemberView) => m.id === kidId)).toMatchObject({
+      spendableCents: -100,
+      vaultCents: 150,
+      allowNegative: true
+    });
+
+    // Kid session rejected (403) and unauthenticated rejected (401) on all 4 actions
+    const link = await service.createDeviceLinkCode(setup.session, { lockedKidId: kidId });
+    const kidDevice = await service.redeemDeviceLinkCode(link.code);
+
+    for (const [actionFn, fields] of [
+      [
+        actions.updateMoneyRules,
+        { kidId, vaultPct: '10', minCashout: '0.00', allowNegative: 'false' }
+      ],
+      [actions.releaseVault, { kidId, amount: '0.50' }],
+      [actions.payoutVault, { kidId, amount: '0.50' }],
+      [actions.applyAdjustment, { kidId, direction: 'credit', amount: '1.00', note: 'Nope' }]
+    ] as const) {
+      const kidRes = await actionFn(
+        makeActionEvent({ service, session: kidDevice.session, fields }).event
+      );
+      expect(isActionFailure(kidRes)).toBe(true);
+      if (isActionFailure(kidRes)) {
+        expect(kidRes.status).toBe(403);
+      }
+
+      const unauthRes = await actionFn(makeActionEvent({ service, session: null, fields }).event);
+      expect(isActionFailure(unauthRes)).toBe(true);
+      if (isActionFailure(unauthRes)) {
+        expect(unauthRes.status).toBe(401);
+      }
+    }
+
+    expect((await service.reconcileFamilyLedgers()).ok).toBe(true);
   });
 });

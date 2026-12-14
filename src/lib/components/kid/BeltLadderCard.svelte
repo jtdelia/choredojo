@@ -29,7 +29,7 @@
     <div>
       <p class="text-xs font-semibold tracking-wide text-ink-muted uppercase">Belt ladder</p>
       <p
-        class="mt-0.5 text-lg font-extrabold text-ink tabular-nums"
+        class="mt-0.5 font-display text-lg font-extrabold text-ink tabular-nums"
         data-testid="progress-perfect-days"
       >
         {formatDayCountLabel(perfectDays)} perfect

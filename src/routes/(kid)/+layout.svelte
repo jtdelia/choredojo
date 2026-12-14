@@ -75,7 +75,12 @@
   }
 </script>
 
-<div data-testid="kid-shell" data-accent={activeAccent} class="min-h-dvh bg-canvas text-ink">
+<div
+  data-testid="kid-shell"
+  data-accent={activeAccent}
+  data-typography="kid"
+  class="min-h-dvh bg-canvas font-kid text-ink"
+>
   <div class="mx-auto flex min-h-dvh w-full max-w-[480px] flex-col">
     <header class="sticky top-0 z-30 border-b border-border bg-surface/95 backdrop-blur">
       <div class="flex items-center justify-between gap-3 px-4 py-3">

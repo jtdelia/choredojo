@@ -1,26 +1,33 @@
 import { describe, expect, it } from 'vitest';
+import { CURATED_ICON_IDS } from '$lib/icons';
 import { DEFAULT_CHORE_ICONS, resolveChoreIcon, type ChoreIconOption } from './icons';
 
 describe('ui/icons', () => {
-  it('resolves a known curated icon id to an svg variant', () => {
-    const first = DEFAULT_CHORE_ICONS[0];
-    expect(first).toBeDefined();
+  it('exposes the full curated icon catalog with SVG paths for every icon ID', () => {
+    expect(DEFAULT_CHORE_ICONS).toHaveLength(CURATED_ICON_IDS.length);
+    expect(DEFAULT_CHORE_ICONS.map((icon) => icon.id)).toEqual([...CURATED_ICON_IDS]);
 
-    const resolved = resolveChoreIcon(first.id);
-    expect(resolved).toEqual({ kind: 'svg', option: first });
+    for (const id of CURATED_ICON_IDS) {
+      const resolved = resolveChoreIcon(id);
+      expect(resolved.kind, `Expected "${id}" to resolve to an SVG icon`).toBe('svg');
+      if (resolved.kind === 'svg') {
+        expect(resolved.option.id).toBe(id);
+        expect(resolved.option.paths.length).toBeGreaterThan(0);
+      }
+    }
   });
 
-  it('prefers caller-supplied icon options over the built-in fallback list', () => {
+  it('prefers caller-supplied icon options over the built-in catalog', () => {
     const custom: readonly ChoreIconOption[] = [
       {
-        id: 'vacuum',
-        label: 'Vacuum',
+        id: 'custom-mop',
+        label: 'Custom mop',
         viewBox: '0 0 24 24',
         paths: ['M4 18h16']
       }
     ];
 
-    expect(resolveChoreIcon('vacuum', custom)).toEqual({
+    expect(resolveChoreIcon('custom-mop', custom)).toEqual({
       kind: 'svg',
       option: custom[0]
     });

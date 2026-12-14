@@ -27,7 +27,7 @@
       <p class="text-xs font-semibold tracking-wide text-accent-strong uppercase">
         Earned this week
       </p>
-      <p class="mt-1 text-3xl font-extrabold tracking-tight text-ink tabular-nums">
+      <p class="mt-1 font-display text-3xl font-extrabold tracking-tight text-ink tabular-nums">
         <CountUpAmount cents={weekly.totalEarnedCents} />
       </p>
     </div>

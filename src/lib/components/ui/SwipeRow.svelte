@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { Snippet } from 'svelte';
+  import { triggerCheckHaptic } from '$lib/motion';
   import {
     DEFAULT_SWIPE_MAX_TRAVEL_PX,
     DEFAULT_SWIPE_THRESHOLD_PX,
@@ -88,20 +89,11 @@
     }
   });
 
-  function prefersReducedMotion(): boolean {
-    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
-      return false;
-    }
-    return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-  }
-
   function triggerHaptic(): void {
-    if (!vibrateOnTrigger || prefersReducedMotion()) {
+    if (!vibrateOnTrigger) {
       return;
     }
-    if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
-      navigator.vibrate(12);
-    }
+    triggerCheckHaptic();
   }
 
   function isInteractiveTarget(target: EventTarget | null): boolean {

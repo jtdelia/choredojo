@@ -31,7 +31,7 @@
         class="rounded-2xl border border-border bg-surface p-4 shadow-sm"
       >
         <p class="text-xs font-semibold tracking-wide text-ink-muted uppercase">Current streak</p>
-        <p class="mt-1 text-2xl font-extrabold tracking-tight text-ink tabular-nums">
+        <p class="mt-1 font-display text-2xl font-extrabold tracking-tight text-ink tabular-nums">
           {formatDayCountLabel(progress.streak.current)}
         </p>
         <p class="mt-1 text-xs text-ink-secondary">
@@ -44,7 +44,7 @@
         class="rounded-2xl border border-border bg-surface p-4 shadow-sm"
       >
         <p class="text-xs font-semibold tracking-wide text-ink-muted uppercase">Best streak</p>
-        <p class="mt-1 text-2xl font-extrabold tracking-tight text-ink tabular-nums">
+        <p class="mt-1 font-display text-2xl font-extrabold tracking-tight text-ink tabular-nums">
           {formatDayCountLabel(progress.streak.best)}
         </p>
         <p class="mt-1 text-xs text-ink-secondary">All-time personal record</p>

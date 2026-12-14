@@ -1,6 +1,7 @@
 <script lang="ts">
   import { ChoreIcon } from '$lib/components/ui';
   import { CURATED_ICONS } from '$lib/icons';
+  import { triggerCheckHaptic } from '$lib/motion';
   import type { KidHomeHabitItemView } from '$lib/server/family-service';
 
   interface Props {
@@ -13,6 +14,13 @@
   let { habits, busyHabitIds, recentToggledHabitId = null, onToggle }: Props = $props();
 
   const doneCount = $derived(habits.filter((habit) => habit.checked).length);
+
+  function handleToggle(habitId: string, nextChecked: boolean): void {
+    if (nextChecked) {
+      triggerCheckHaptic();
+    }
+    onToggle?.(habitId, nextChecked);
+  }
 </script>
 
 <section aria-labelledby="kid-habits-heading" data-testid="kid-habits-section" class="space-y-3">
@@ -24,7 +32,7 @@
       {#if habits.length > 0}
         <span
           data-testid="kid-habits-progress"
-          class="shrink-0 rounded-full bg-surface-subtle px-2.5 py-0.5 text-xs font-bold text-ink-secondary tabular-nums"
+          class="shrink-0 rounded-full bg-surface-subtle px-2.5 py-0.5 font-display text-xs font-bold text-ink-secondary tabular-nums"
         >
           {doneCount}/{habits.length}
         </span>
@@ -53,14 +61,14 @@
           data-checked={habit.checked ? 'true' : 'false'}
           class={`rounded-2xl border bg-surface shadow-sm transition-colors duration-200 motion-reduce:transition-none ${
             habit.checked ? 'border-status-success/40' : 'border-border'
-          } ${justChecked ? 'habit-check-pop' : ''}`}
+          } ${justChecked ? 'animate-spring-pop' : ''}`}
         >
           <button
             type="button"
             disabled={busy || !onToggle}
             aria-pressed={habit.checked}
             aria-label={habit.checked ? `Uncheck ${habit.name}` : `Check ${habit.name}`}
-            onclick={() => onToggle?.(habit.id, !habit.checked)}
+            onclick={() => handleToggle(habit.id, !habit.checked)}
             class="flex min-h-[56px] w-full items-center justify-between gap-3 rounded-2xl px-3.5 py-2.5 text-left transition-colors hover:bg-surface-subtle/60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:opacity-60"
           >
             <span class="flex min-w-0 flex-1 items-center gap-3">
@@ -93,7 +101,7 @@
                 habit.checked
                   ? 'border-status-success/40 bg-status-success-soft text-status-success'
                   : 'border-border-strong bg-canvas text-ink-muted'
-              }`}
+              } ${justChecked ? 'animate-check-pop' : ''}`}
             >
               {#if habit.checked}
                 <svg
@@ -117,27 +125,3 @@
     </ul>
   {/if}
 </section>
-
-<style>
-  @keyframes habit-pop {
-    0% {
-      transform: scale(1);
-    }
-    45% {
-      transform: scale(1.02);
-    }
-    100% {
-      transform: scale(1);
-    }
-  }
-
-  .habit-check-pop {
-    animation: habit-pop 240ms cubic-bezier(0.22, 1, 0.36, 1);
-  }
-
-  @media (prefers-reduced-motion: reduce) {
-    .habit-check-pop {
-      animation: none;
-    }
-  }
-</style>

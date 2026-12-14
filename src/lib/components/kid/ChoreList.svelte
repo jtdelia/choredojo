@@ -1,6 +1,7 @@
 <script lang="ts">
   import { ChoreIcon, SwipeRow, formatUsdCents } from '$lib/components/ui';
   import { CURATED_ICONS } from '$lib/icons';
+  import { triggerCheckHaptic } from '$lib/motion';
   import type { KidHomeChoreItemView, KidHomeChoreStatus } from '$lib/server/family-service';
 
   interface Props {
@@ -29,6 +30,11 @@
 
   function assertNever(value: never): never {
     throw new Error(`Unexpected chore status: ${String(value)}`);
+  }
+
+  function handleCheckWithHaptic(choreId: string): void {
+    triggerCheckHaptic();
+    onCheck(choreId);
   }
 
   function cardBorderClass(status: KidHomeChoreStatus): string {
@@ -74,7 +80,7 @@
       </h2>
       {#if dueCount > 0}
         <span
-          class="shrink-0 rounded-full bg-surface-subtle px-2.5 py-0.5 text-xs font-bold text-ink-secondary tabular-nums"
+          class="shrink-0 rounded-full bg-surface-subtle px-2.5 py-0.5 font-display text-xs font-bold text-ink-secondary tabular-nums"
         >
           {doneCount}/{dueCount}
         </span>
@@ -117,17 +123,20 @@
         <li data-testid="kid-chore-card" data-chore-id={chore.choreId} data-status={chore.status}>
           <SwipeRow
             disabled={!chore.canSubmit || busy}
-            onSwipeRight={chore.canSubmit ? () => onCheck(chore.choreId) : undefined}
+            vibrateOnTrigger={false}
+            onSwipeRight={chore.canSubmit ? () => handleCheckWithHaptic(chore.choreId) : undefined}
             rightLabel={chore.status === 'sent_back' ? 'Redo' : 'Done'}
             rightTone="accent"
             class={`rounded-2xl border shadow-sm transition-transform duration-200 motion-reduce:transition-none ${cardBorderClass(chore.status)} ${
-              justChecked ? 'chore-check-pop' : ''
+              justChecked ? 'animate-spring-pop' : ''
             }`}
           >
             <div class="flex items-center justify-between gap-3 p-3.5">
               <div class="flex min-w-0 flex-1 items-start gap-3">
                 <span
-                  class={`flex h-11 w-11 shrink-0 items-center justify-center rounded-xl ${iconWrapperClass(chore.status)}`}
+                  class={`flex h-11 w-11 shrink-0 items-center justify-center rounded-xl ${iconWrapperClass(chore.status)} ${
+                    justChecked ? 'animate-check-pop' : ''
+                  }`}
                 >
                   <ChoreIcon icon={chore.icon} options={CURATED_ICONS} size="md" />
                 </span>
@@ -143,7 +152,7 @@
                     </p>
                     {#if chore.status !== 'approved'}
                       <span
-                        class="inline-flex shrink-0 rounded-full bg-accent-soft px-2 py-0.5 text-xs font-bold text-accent-strong tabular-nums"
+                        class="inline-flex shrink-0 rounded-full bg-accent-soft px-2 py-0.5 font-display text-xs font-bold text-accent-strong tabular-nums"
                       >
                         {formatUsdCents(chore.rewardCents)}
                       </span>
@@ -188,7 +197,7 @@
                 <button
                   type="button"
                   disabled={busy}
-                  onclick={() => onCheck(chore.choreId)}
+                  onclick={() => handleCheckWithHaptic(chore.choreId)}
                   aria-label={chore.status === 'sent_back'
                     ? `Check ${chore.name} again`
                     : `Check ${chore.name}`}
@@ -231,27 +240,3 @@
     </ul>
   {/if}
 </section>
-
-<style>
-  @keyframes chore-pop {
-    0% {
-      transform: scale(1);
-    }
-    45% {
-      transform: scale(1.02);
-    }
-    100% {
-      transform: scale(1);
-    }
-  }
-
-  .chore-check-pop {
-    animation: chore-pop 260ms cubic-bezier(0.22, 1, 0.36, 1);
-  }
-
-  @media (prefers-reduced-motion: reduce) {
-    .chore-check-pop {
-      animation: none;
-    }
-  }
-</style>

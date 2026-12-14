@@ -2,11 +2,12 @@ import {
   assertCents,
   COMPLETION_REASON_MAX_LENGTH,
   compareLocalDays,
+  computeBeltProgressInfo,
   computeKidChoreDayState,
   computeKidTotalBalanceCents,
   computeNextAssignmentUpdate,
-  DEFAULT_BELT_LADDER,
   isChoreDueOnDay,
+  isEarningLedgerEntry,
   makeCompletionId,
   reconcileFamilyLedgers as reconcileLedgersDomain,
   REQUEST_AMOUNT_MAX_CENTS,
@@ -21,7 +22,6 @@ import {
   type ChoreMode,
   type ChoreRepeat,
   type Clock,
-  type LedgerEntryKind,
   type LedgerReconciliationResult,
   type LocalDay,
   type RequestKind,
@@ -377,6 +377,11 @@ export interface CoreLoopRuntimeContext {
     now: Date
   ) => Promise<ParentAccessContext | null>;
   toMemberView: (record: MemberRecord, now: Date) => MemberView;
+  onPastDayCompletionSentBack?: (event: {
+    kidId: string;
+    date: LocalDay;
+    now: Date;
+  }) => Promise<void>;
 }
 
 export interface CoreLoopServiceMethods {
@@ -509,50 +514,22 @@ function toKidSummary(member: MemberRecord): KidSummary {
   };
 }
 
-function isTodayEarningEntry(entry: LedgerEntryRecord): boolean {
-  const kind: LedgerEntryKind = entry.kind;
-  switch (kind) {
-    case 'chore_reward':
-    case 'request_reward':
-    case 'allowance':
-      return entry.amountCents > 0;
-    case 'parent_adjustment':
-      return entry.amountCents > 0;
-    case 'cashout':
-    case 'vault_deposit':
-    case 'vault_release':
-    case 'vault_payout':
-    case 'goal_deposit':
-    case 'goal_transfer_in':
-    case 'goal_transfer_out':
-    case 'goal_payout':
-    case 'penalty':
-      return false;
-    default:
-      return assertNever(kind);
-  }
-}
-
 function buildBeltTile(
   belt: BeltId,
   perfectDays: number,
   ladder: readonly BeltStep[]
 ): KidHomeBeltTileView {
-  const effectiveLadder = ladder.length > 0 ? ladder : DEFAULT_BELT_LADDER;
-  const foundIndex = effectiveLadder.findIndex((step) => step.id === belt);
-  const currentIndex = foundIndex >= 0 ? foundIndex : 0;
-  const currentStep = effectiveLadder[currentIndex];
-  const nextStep = effectiveLadder[currentIndex + 1] ?? null;
+  const info = computeBeltProgressInfo(belt, perfectDays, ladder);
 
   return {
-    belt: currentStep.id,
-    beltName: currentStep.name,
-    perfectDays,
-    currentBeltMinDays: currentStep.minPerfectDays,
-    nextBelt: nextStep ? nextStep.id : null,
-    nextBeltName: nextStep ? nextStep.name : null,
-    nextBeltDays: nextStep ? nextStep.minPerfectDays : null,
-    daysToNextBelt: nextStep ? Math.max(0, nextStep.minPerfectDays - perfectDays) : 0
+    belt: info.belt,
+    beltName: info.beltName,
+    perfectDays: info.perfectDays,
+    currentBeltMinDays: info.currentBeltMinDays,
+    nextBelt: info.nextBelt,
+    nextBeltName: info.nextBeltName,
+    nextBeltDays: info.nextBeltMinDays,
+    daysToNextBelt: info.daysToNextBelt
   };
 }
 
@@ -1178,8 +1155,9 @@ export function createCoreLoopMethods(ctx: CoreLoopRuntimeContext): CoreLoopServ
       }
 
       const sendBackCompletion = ctx.requireStoreMethod('sendBackCompletion');
+      let updated: CompletionRecord;
       try {
-        return await sendBackCompletion({
+        updated = await sendBackCompletion({
           completionId: validCompletionId,
           decidedBy: actor.id,
           decidedAt: now.toISOString(),
@@ -1190,6 +1168,16 @@ export function createCoreLoopMethods(ctx: CoreLoopRuntimeContext): CoreLoopServ
       } catch (error) {
         throw mapStoreError(error, ctx.createError);
       }
+
+      if (compareLocalDays(updated.date, today) < 0 && ctx.onPastDayCompletionSentBack) {
+        await ctx.onPastDayCompletionSentBack({
+          kidId: updated.kidId,
+          date: updated.date,
+          now
+        });
+      }
+
+      return updated;
     },
 
     async approveAllCompletions(
@@ -1874,7 +1862,7 @@ export function createCoreLoopMethods(ctx: CoreLoopRuntimeContext): CoreLoopServ
 
       let todayEarnedCents = 0;
       for (const entry of ledgerEntries) {
-        if (!isTodayEarningEntry(entry)) {
+        if (!isEarningLedgerEntry(entry)) {
           continue;
         }
         const entryDay = toLocalDay(new Date(entry.at), family.timezone);

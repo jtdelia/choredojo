@@ -217,6 +217,8 @@ export function summarizeCelebrations(
   let oldBalanceCents: number | undefined;
   let newBalanceCents: number | undefined;
   let approvalCount = 0;
+  let beltCount = 0;
+  let badgeCount = 0;
 
   for (const record of [...records].sort(compareCelebrations)) {
     celebrationIds.push(record.id);
@@ -240,6 +242,7 @@ export function summarizeCelebrations(
         break;
       }
       case 'badge': {
+        badgeCount += 1;
         const title = readStringPayloadField(record.payload, 'title') ?? 'New badge unlocked';
         const subtitle = readStringPayloadField(record.payload, 'subtitle') ?? undefined;
         items.push({
@@ -251,6 +254,7 @@ export function summarizeCelebrations(
         break;
       }
       case 'belt': {
+        beltCount += 1;
         const beltName = readStringPayloadField(record.payload, 'beltName');
         const title = beltName
           ? `${beltName} belt`
@@ -269,13 +273,24 @@ export function summarizeCelebrations(
     }
   }
 
-  const title = approvalCount > 0 ? 'Nice work!' : 'Way to go!';
+  const title =
+    approvalCount > 0
+      ? 'Nice work!'
+      : beltCount > 0 && badgeCount === 0
+        ? 'New belt earned!'
+        : 'Way to go!';
   const description =
-    approvalCount === 1
-      ? 'A parent approved your work.'
-      : approvalCount > 1
-        ? `A parent approved ${approvalCount} items.`
-        : 'Your latest accomplishments are in.';
+    approvalCount > 0 && beltCount > 0
+      ? 'Your approvals and new belt are in.'
+      : approvalCount === 1
+        ? 'A parent approved your work.'
+        : approvalCount > 1
+          ? `A parent approved ${approvalCount} items.`
+          : beltCount === 1 && badgeCount === 0
+            ? 'You moved up the belt ladder.'
+            : beltCount > 1 && badgeCount === 0
+              ? `You earned ${beltCount} new belts.`
+              : 'Your latest accomplishments are in.';
 
   const summary: CelebrationSheetSummary = {
     celebrationIds,

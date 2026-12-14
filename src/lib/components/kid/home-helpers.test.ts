@@ -225,6 +225,37 @@ describe('kid home helpers', () => {
         { id: 'cel-belt', kind: 'belt', title: 'Yellow belt' }
       ]);
     });
+
+    it('formats belt-only celebrations with a belt-specific heading and subtitle', () => {
+      const records: CelebrationRecord[] = [
+        {
+          id: 'belt_kid-1_yellow',
+          kidId: 'kid-1',
+          kind: 'belt',
+          createdAt: '2026-06-15T18:01:00.000Z',
+          payload: {
+            belt: 'yellow',
+            beltName: 'Yellow',
+            previousBelt: 'white',
+            perfectDays: 7,
+            title: 'Yellow belt',
+            subtitle: '7 perfect days reached'
+          }
+        }
+      ];
+
+      const summary = summarizeCelebrations(records);
+      expect(summary.title).toBe('New belt earned!');
+      expect(summary.description).toBe('You moved up the belt ladder.');
+      expect(summary.items).toEqual([
+        {
+          id: 'belt_kid-1_yellow',
+          kind: 'belt',
+          title: 'Yellow belt',
+          subtitle: '7 perfect days reached'
+        }
+      ]);
+    });
   });
 
   describe('parseCelebrationIdsFromFormData', () => {

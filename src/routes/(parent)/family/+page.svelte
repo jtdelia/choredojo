@@ -13,8 +13,10 @@
     formatMoneyRulesSummary,
     formatPinStatus,
     formatTimestampInTimezone,
+    type FamilyGoalView,
     type FamilyMemberView
   } from '$lib/components/family/family-helpers';
+  import GoalsManageDialog from '$lib/components/family/GoalsManageDialog.svelte';
   import MemberFormDialog from '$lib/components/family/MemberFormDialog.svelte';
   import MoneyRulesDialog from '$lib/components/family/MoneyRulesDialog.svelte';
   import MemberAvatar from '$lib/components/MemberAvatar.svelte';
@@ -35,6 +37,9 @@
 
   let moneyDialogOpen = $state(false);
   let moneyKidId = $state<string | null>(null);
+
+  let goalsDialogOpen = $state(false);
+  let goalsKidId = $state<string | null>(null);
 
   let bannerMessage = $state<string | null>(null);
   let bannerTone = $state<'success' | 'danger'>('success');
@@ -71,6 +76,22 @@
   const moneyKid = $derived(
     moneyKidId ? (activeKids.find((kid) => kid.id === moneyKidId) ?? null) : null
   );
+  const goalsKid = $derived(
+    goalsKidId ? (activeKids.find((kid) => kid.id === goalsKidId) ?? null) : null
+  );
+  const activeGoalsByKidId = $derived.by(() => {
+    const map = new SvelteMap<string, FamilyGoalView[]>();
+    for (const goal of data.activeGoals) {
+      const list = map.get(goal.kidId);
+      if (list) {
+        list.push(goal);
+      } else {
+        map.set(goal.kidId, [goal]);
+      }
+    }
+    return map;
+  });
+  const selectedKidGoals = $derived(goalsKid ? (activeGoalsByKidId.get(goalsKid.id) ?? []) : []);
 
   const membersById = $derived.by(() => {
     const map = new SvelteMap<string, { name: string; role: 'parent' | 'kid' }>();
@@ -148,6 +169,11 @@
   function openMoneyRules(kid: FamilyMemberView): void {
     moneyKidId = kid.id;
     moneyDialogOpen = true;
+  }
+
+  function openGoalsManage(kid: FamilyMemberView): void {
+    goalsKidId = kid.id;
+    goalsDialogOpen = true;
   }
 
   function showSuccessBanner(message: string): void {
@@ -319,6 +345,19 @@
                   >
                     {formatMoneyRulesSummary(member)}
                   </p>
+
+                  {@const kidGoals = activeGoalsByKidId.get(member.id) ?? []}
+                  {#if kidGoals.length > 0}
+                    {@const kidGoalsTotal = kidGoals.reduce((sum, g) => sum + g.balanceCents, 0)}
+                    <p
+                      data-testid={`member-goals-summary-${member.id}`}
+                      class="inline-flex max-w-full items-center gap-1 rounded-lg bg-surface-subtle px-2.5 py-1 text-xs font-medium text-ink-secondary tabular-nums"
+                    >
+                      <span>{kidGoals.length} {kidGoals.length === 1 ? 'goal' : 'goals'}</span>
+                      <span aria-hidden="true">·</span>
+                      <strong class="font-semibold">{formatUsdCents(kidGoalsTotal)}</strong>
+                    </p>
+                  {/if}
                 {/if}
               </div>
             </div>
@@ -388,6 +427,15 @@
                 class="inline-flex min-h-[44px] items-center justify-center rounded-xl border border-border-strong bg-surface px-3.5 py-2 text-sm font-semibold text-ink transition-colors hover:bg-surface-subtle focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
               >
                 Money &amp; Vault
+              </button>
+
+              <button
+                type="button"
+                onclick={() => openGoalsManage(member)}
+                aria-label={`Goals for ${member.name}`}
+                class="inline-flex min-h-[44px] items-center justify-center rounded-xl border border-border-strong bg-surface px-3.5 py-2 text-sm font-semibold text-ink transition-colors hover:bg-surface-subtle focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+              >
+                Goals
               </button>
             {/if}
 
@@ -896,3 +944,10 @@
 <AllowanceDialog bind:open={allowanceDialogOpen} kid={allowanceKid} onSaved={showSuccessBanner} />
 
 <MoneyRulesDialog bind:open={moneyDialogOpen} kid={moneyKid} onSaved={showSuccessBanner} />
+
+<GoalsManageDialog
+  bind:open={goalsDialogOpen}
+  kid={goalsKid}
+  goals={selectedKidGoals}
+  onSaved={showSuccessBanner}
+/>

@@ -334,4 +334,359 @@ describe('goal-store (Firestore emulator integration)', () => {
     expect(reconciliation.ok).toBe(true);
     expect(reconciliation.discrepancies).toEqual([]);
   });
+
+  it('atomically moves money between active Goals for the same Kid with paired Ledger entries, idempotency, and guard checks', async () => {
+    const store = createFamilyStore(getTestFirestore());
+    const { parent, riley, sam } = await seedFamily(store);
+    await grantSpendable(riley.id, 1000, 'seed-riley-move');
+
+    const lego = await store.createGoal({ kidId: riley.id, name: 'Lego', targetCents: 1000 });
+    const bike = await store.createGoal({ kidId: riley.id, name: 'Bike', targetCents: 500 });
+    const samGoal = await store.createGoal({ kidId: sam.id, name: 'Comics', targetCents: 500 });
+
+    await store.depositToGoal({
+      goalId: lego.id,
+      kidId: riley.id,
+      amountCents: 700,
+      at: '2026-06-15T14:00:00.000Z',
+      depositId: 'dep-lego'
+    });
+
+    const revBefore = await store.getRevision();
+    const moved = await store.moveGoalMoneyToGoal({
+      sourceGoalId: lego.id,
+      targetGoalId: bike.id,
+      amountCents: 600,
+      by: parent.id,
+      at: '2026-06-15T14:10:00.000Z',
+      transferId: 'tr-lego-bike'
+    });
+
+    expect(moved.sourceGoal.balanceCents).toBe(100);
+    expect(moved.targetGoal.balanceCents).toBe(600);
+    expect(moved.sourceLedgerEntry).toEqual({
+      id: 'goal_transfer_tr-lego-bike_out',
+      kidId: riley.id,
+      place: 'goal',
+      goalId: lego.id,
+      amountCents: -600,
+      kind: 'goal_transfer_out',
+      refId: 'tr-lego-bike',
+      note: 'Moved to Bike',
+      by: parent.id,
+      at: '2026-06-15T14:10:00.000Z'
+    });
+    expect(moved.targetLedgerEntry).toEqual({
+      id: 'goal_transfer_tr-lego-bike_in',
+      kidId: riley.id,
+      place: 'goal',
+      goalId: bike.id,
+      amountCents: 600,
+      kind: 'goal_transfer_in',
+      refId: 'tr-lego-bike',
+      note: 'Moved from Lego',
+      by: parent.id,
+      at: '2026-06-15T14:10:00.000Z'
+    });
+    expect(await store.getRevision()).toBe((revBefore ?? 0) + 1);
+
+    // Duplicate transferId fails idempotently without mutating balances or rev
+    const revBeforeDup = await store.getRevision();
+    await expect(
+      store.moveGoalMoneyToGoal({
+        sourceGoalId: lego.id,
+        targetGoalId: bike.id,
+        amountCents: 50,
+        by: parent.id,
+        at: '2026-06-15T14:11:00.000Z',
+        transferId: 'tr-lego-bike'
+      })
+    ).rejects.toMatchObject({ name: 'StoreError', code: 'ledger_entry_already_exists' });
+    expect(await store.getRevision()).toBe(revBeforeDup);
+
+    // Same source and target rejected
+    await expect(
+      store.moveGoalMoneyToGoal({
+        sourceGoalId: lego.id,
+        targetGoalId: lego.id,
+        amountCents: 50,
+        by: parent.id,
+        at: '2026-06-15T14:12:00.000Z'
+      })
+    ).rejects.toMatchObject({ name: 'StoreError', code: 'goal_same_target' });
+
+    // Different kid rejected
+    await expect(
+      store.moveGoalMoneyToGoal({
+        sourceGoalId: lego.id,
+        targetGoalId: samGoal.id,
+        amountCents: 50,
+        by: parent.id,
+        at: '2026-06-15T14:13:00.000Z'
+      })
+    ).rejects.toMatchObject({ name: 'StoreError', code: 'goal_different_kid' });
+
+    // Amount exceeding source balance rejected
+    await expect(
+      store.moveGoalMoneyToGoal({
+        sourceGoalId: lego.id,
+        targetGoalId: bike.id,
+        amountCents: 101,
+        by: parent.id,
+        at: '2026-06-15T14:14:00.000Z'
+      })
+    ).rejects.toMatchObject({ name: 'StoreError', code: 'insufficient_goal_balance' });
+
+    // Reconcile cleanly
+    const [members, goals, entries] = await Promise.all([
+      store.listMembers({ includeArchived: true }),
+      store.listGoals({ includeArchived: true }),
+      store.listLedgerEntries()
+    ]);
+    expect(reconcileFamilyLedgers({ members, goals, entries }).ok).toBe(true);
+  });
+
+  it('atomically moves money from an active Goal to the Kid Vault with paired Ledger entries and idempotency', async () => {
+    const store = createFamilyStore(getTestFirestore());
+    const { parent, riley } = await seedFamily(store);
+    await grantSpendable(riley.id, 1000, 'seed-riley-vault-move');
+
+    const skate = await store.createGoal({
+      kidId: riley.id,
+      name: 'Skateboard',
+      targetCents: 1000
+    });
+    await store.depositToGoal({
+      goalId: skate.id,
+      kidId: riley.id,
+      amountCents: 500,
+      at: '2026-06-15T14:00:00.000Z',
+      depositId: 'dep-skate'
+    });
+
+    const revBefore = await store.getRevision();
+    const moved = await store.moveGoalMoneyToVault({
+      goalId: skate.id,
+      amountCents: 325,
+      by: parent.id,
+      at: '2026-06-15T14:20:00.000Z',
+      transferId: 'tr-skate-vault'
+    });
+
+    expect(moved.goal.balanceCents).toBe(175);
+    expect(moved.member.vaultCents).toBe(325);
+    expect(moved.goalLedgerEntry).toEqual({
+      id: 'goal_to_vault_tr-skate-vault_out',
+      kidId: riley.id,
+      place: 'goal',
+      goalId: skate.id,
+      amountCents: -325,
+      kind: 'goal_transfer_out',
+      refId: 'tr-skate-vault',
+      note: 'Moved from Skateboard to Vault',
+      by: parent.id,
+      at: '2026-06-15T14:20:00.000Z'
+    });
+    expect(moved.vaultLedgerEntry).toEqual({
+      id: 'goal_to_vault_tr-skate-vault_vault',
+      kidId: riley.id,
+      place: 'vault',
+      amountCents: 325,
+      kind: 'vault_deposit',
+      refId: 'tr-skate-vault',
+      note: 'Moved from Skateboard to Vault',
+      by: parent.id,
+      at: '2026-06-15T14:20:00.000Z'
+    });
+    expect(await store.getRevision()).toBe((revBefore ?? 0) + 1);
+
+    // Exceeding remaining balance (176 > 175) rejected
+    await expect(
+      store.moveGoalMoneyToVault({
+        goalId: skate.id,
+        amountCents: 176,
+        by: parent.id,
+        at: '2026-06-15T14:21:00.000Z'
+      })
+    ).rejects.toMatchObject({ name: 'StoreError', code: 'insufficient_goal_balance' });
+
+    // Duplicate transferId rejected idempotently
+    await expect(
+      store.moveGoalMoneyToVault({
+        goalId: skate.id,
+        amountCents: 50,
+        by: parent.id,
+        at: '2026-06-15T14:22:00.000Z',
+        transferId: 'tr-skate-vault'
+      })
+    ).rejects.toMatchObject({ name: 'StoreError', code: 'ledger_entry_already_exists' });
+
+    const [members, goals, entries] = await Promise.all([
+      store.listMembers({ includeArchived: true }),
+      store.listGoals({ includeArchived: true }),
+      store.listLedgerEntries()
+    ]);
+    expect(reconcileFamilyLedgers({ members, goals, entries }).ok).toBe(true);
+  });
+
+  it('atomically pays out a Goal with or without archiving, archives Goals while preserving Ledger history, and rejects operations on archived Goals', async () => {
+    const store = createFamilyStore(getTestFirestore());
+    const { parent, riley } = await seedFamily(store);
+    await grantSpendable(riley.id, 2000, 'seed-riley-payout');
+
+    const g1 = await store.createGoal({ kidId: riley.id, name: 'Headphones', targetCents: 1000 });
+    const g2 = await store.createGoal({ kidId: riley.id, name: 'Book', targetCents: 500 });
+    const g3 = await store.createGoal({ kidId: riley.id, name: 'Poster', targetCents: 400 });
+
+    await store.depositToGoal({
+      goalId: g1.id,
+      kidId: riley.id,
+      amountCents: 800,
+      at: '2026-06-15T14:00:00.000Z',
+      depositId: 'dep-g1'
+    });
+    await store.depositToGoal({
+      goalId: g2.id,
+      kidId: riley.id,
+      amountCents: 500,
+      at: '2026-06-15T14:01:00.000Z',
+      depositId: 'dep-g2'
+    });
+
+    // Pay out g1 WITHOUT archiving
+    const revBefore1 = await store.getRevision();
+    const payout1 = await store.payoutGoal({
+      goalId: g1.id,
+      archiveAfter: false,
+      by: parent.id,
+      at: '2026-06-15T14:30:00.000Z',
+      payoutId: 'po-g1'
+    });
+    expect(payout1.paidOutCents).toBe(800);
+    expect(payout1.goal.balanceCents).toBe(0);
+    expect(payout1.goal.archivedAt).toBeUndefined();
+    expect(payout1.ledgerEntry).toEqual({
+      id: 'goal_payout_po-g1',
+      kidId: riley.id,
+      place: 'goal',
+      goalId: g1.id,
+      amountCents: -800,
+      kind: 'goal_payout',
+      refId: 'po-g1',
+      note: 'Paid out Headphones',
+      by: parent.id,
+      at: '2026-06-15T14:30:00.000Z'
+    });
+    expect(await store.getRevision()).toBe((revBefore1 ?? 0) + 1);
+
+    // Paying out an empty goal fails with goal_empty
+    await expect(
+      store.payoutGoal({
+        goalId: g1.id,
+        archiveAfter: false,
+        by: parent.id,
+        at: '2026-06-15T14:31:00.000Z',
+        payoutId: 'po-g1-again'
+      })
+    ).rejects.toMatchObject({ name: 'StoreError', code: 'goal_empty' });
+
+    // Duplicate payoutId fails with ledger_entry_already_exists
+    await expect(
+      store.payoutGoal({
+        goalId: g2.id,
+        archiveAfter: false,
+        by: parent.id,
+        at: '2026-06-15T14:32:00.000Z',
+        payoutId: 'po-g1'
+      })
+    ).rejects.toMatchObject({ name: 'StoreError', code: 'ledger_entry_already_exists' });
+
+    // Pay out g2 WITH archiveAfter: true in one atomic transaction
+    const revBefore2 = await store.getRevision();
+    const payout2 = await store.payoutGoal({
+      goalId: g2.id,
+      archiveAfter: true,
+      by: parent.id,
+      at: '2026-06-15T14:35:00.000Z',
+      payoutId: 'po-g2'
+    });
+    expect(payout2.paidOutCents).toBe(500);
+    expect(payout2.goal.balanceCents).toBe(0);
+    expect(payout2.goal.archivedAt).toBe('2026-06-15T14:35:00.000Z');
+    expect(await store.getRevision()).toBe((revBefore2 ?? 0) + 1);
+
+    // Archive g3 directly
+    const revBefore3 = await store.getRevision();
+    const archived3 = await store.archiveGoal({
+      goalId: g3.id,
+      by: parent.id,
+      archivedAt: '2026-06-15T14:40:00.000Z'
+    });
+    expect(archived3.archivedAt).toBe('2026-06-15T14:40:00.000Z');
+    expect(await store.getRevision()).toBe((revBefore3 ?? 0) + 1);
+
+    // Already archived goal rejected on archive, payout, deposit, and moves
+    await expect(
+      store.archiveGoal({
+        goalId: g3.id,
+        by: parent.id,
+        archivedAt: '2026-06-15T14:41:00.000Z'
+      })
+    ).rejects.toMatchObject({ name: 'StoreError', code: 'goal_archived' });
+
+    await expect(
+      store.payoutGoal({
+        goalId: g2.id,
+        archiveAfter: false,
+        by: parent.id,
+        at: '2026-06-15T14:42:00.000Z'
+      })
+    ).rejects.toMatchObject({ name: 'StoreError', code: 'goal_archived' });
+
+    await expect(
+      store.depositToGoal({
+        goalId: g2.id,
+        kidId: riley.id,
+        amountCents: 100,
+        at: '2026-06-15T14:43:00.000Z'
+      })
+    ).rejects.toMatchObject({ name: 'StoreError', code: 'goal_archived' });
+
+    await store.depositToGoal({
+      goalId: g1.id,
+      kidId: riley.id,
+      amountCents: 100,
+      at: '2026-06-15T14:44:00.000Z',
+      depositId: 'dep-g1-after'
+    });
+    await expect(
+      store.moveGoalMoneyToGoal({
+        sourceGoalId: g1.id,
+        targetGoalId: g2.id,
+        amountCents: 50,
+        by: parent.id,
+        at: '2026-06-15T14:45:00.000Z'
+      })
+    ).rejects.toMatchObject({ name: 'StoreError', code: 'goal_archived' });
+    await expect(
+      store.moveGoalMoneyToVault({
+        goalId: g2.id,
+        amountCents: 50,
+        by: parent.id,
+        at: '2026-06-15T14:46:00.000Z'
+      })
+    ).rejects.toMatchObject({ name: 'StoreError', code: 'goal_archived' });
+
+    // Ledger entries for archived g2 remain intact and entire family reconciles cleanly
+    const g2Entries = await store.listLedgerEntries({ kidId: riley.id, goalId: g2.id });
+    expect(g2Entries).toHaveLength(2);
+    const [members, goals, entries] = await Promise.all([
+      store.listMembers({ includeArchived: true }),
+      store.listGoals({ includeArchived: true }),
+      store.listLedgerEntries()
+    ]);
+    const reconciliation = reconcileFamilyLedgers({ members, goals, entries });
+    expect(reconciliation.ok).toBe(true);
+    expect(reconciliation.discrepancies).toEqual([]);
+  });
 });

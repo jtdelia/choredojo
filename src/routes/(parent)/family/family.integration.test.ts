@@ -8,7 +8,12 @@ import {
   type MemberView,
   type SessionContext
 } from '$lib/server/family-service';
-import { COLLECTIONS, createFamilyStore, disposeRuntimeAdminApp } from '$lib/server/store';
+import {
+  COLLECTIONS,
+  createFamilyStore,
+  disposeRuntimeAdminApp,
+  type GoalRecord
+} from '$lib/server/store';
 import { createFakeClock, type FakeClock } from '$lib/server/testing/clock';
 import {
   clearEmulators,
@@ -961,6 +966,190 @@ describe('/family server load and actions (integration)', () => {
       [actions.releaseVault, { kidId, amount: '0.50' }],
       [actions.payoutVault, { kidId, amount: '0.50' }],
       [actions.applyAdjustment, { kidId, direction: 'credit', amount: '1.00', note: 'Nope' }]
+    ] as const) {
+      const kidRes = await actionFn(
+        makeActionEvent({ service, session: kidDevice.session, fields }).event
+      );
+      expect(isActionFailure(kidRes)).toBe(true);
+      if (isActionFailure(kidRes)) {
+        expect(kidRes.status).toBe(403);
+      }
+
+      const unauthRes = await actionFn(makeActionEvent({ service, session: null, fields }).event);
+      expect(isActionFailure(unauthRes)).toBe(true);
+      if (isActionFailure(unauthRes)) {
+        expect(unauthRes.status).toBe(401);
+      }
+    }
+
+    expect((await service.reconcileFamilyLedgers()).ok).toBe(true);
+  });
+
+  it('manages Kid Goals via /family actions (adjust target, move to goal/Vault, Pay out goal, archive) and rejects Kid/unauth callers', async () => {
+    const { service } = createHarness();
+    const { setup } = await seedFamily(service);
+    const kidId = setup.kids[0].id;
+
+    // Link Riley's kid device, earn $10.00, create two Goals, and save $6.00 in Goal 1
+    const link = await service.createDeviceLinkCode(setup.session, { lockedKidId: kidId });
+    const kidDevice = await service.redeemDeviceLinkCode(link.code);
+    const chore = await service.createChore(setup.session, {
+      name: 'Yard work',
+      icon: 'broom',
+      rewardCents: 1000,
+      mode: 'each',
+      kidIds: [kidId],
+      repeat: 'daily'
+    });
+    const comp = await service.checkChore(kidDevice.session, chore.id);
+    await service.approveCompletion(setup.session, comp.id);
+
+    const g1 = await service.createKidGoal(kidDevice.session, {
+      name: 'Lego Set',
+      targetCents: 1000
+    });
+    const g2 = await service.createKidGoal(kidDevice.session, {
+      name: 'Skateboard',
+      targetCents: 800
+    });
+    await service.depositToKidGoal(kidDevice.session, {
+      goalId: g1.id,
+      amountCents: 600,
+      depositId: 'dep-family-g1'
+    });
+
+    // Load includes both active goals
+    const loaded1 = await load({
+      locals: { familyService: service, session: setup.session }
+    } as Parameters<typeof load>[0]);
+    expect(loaded1?.activeGoals.map((g: GoalRecord) => g.id).sort()).toEqual([g1.id, g2.id].sort());
+
+    // Parent lowers Lego Set target below saved balance ($4.00 < $6.00)
+    const lowerRes = await actions.updateGoalTarget(
+      makeActionEvent({
+        service,
+        session: setup.session,
+        fields: { goalId: g1.id, target: '4.00' }
+      }).event
+    );
+    expect(isActionFailure(lowerRes)).toBe(false);
+    expect(lowerRes).toMatchObject({ action: 'updateGoalTarget', success: true });
+
+    // Invalid target amount -> 400
+    const badTargetRes = await actions.updateGoalTarget(
+      makeActionEvent({
+        service,
+        session: setup.session,
+        fields: { goalId: g1.id, target: '0.00' }
+      }).event
+    );
+    expect(isActionFailure(badTargetRes)).toBe(true);
+    if (isActionFailure(badTargetRes)) {
+      expect(badTargetRes.status).toBe(400);
+    }
+
+    // Move $2.50 from Lego Set to Skateboard
+    const moveGoalRes = await actions.moveGoalToGoal(
+      makeActionEvent({
+        service,
+        session: setup.session,
+        fields: {
+          sourceGoalId: g1.id,
+          targetGoalId: g2.id,
+          amount: '2.50',
+          note: 'Rebalanced'
+        }
+      }).event
+    );
+    expect(isActionFailure(moveGoalRes)).toBe(false);
+    expect(moveGoalRes).toMatchObject({ action: 'moveGoalToGoal', success: true });
+
+    // Move $1.50 from Lego Set to Vault (Lego Set remaining: $2.00)
+    const moveVaultRes = await actions.moveGoalToVault(
+      makeActionEvent({
+        service,
+        session: setup.session,
+        fields: { goalId: g1.id, amount: '1.50', note: 'Saved to Vault' }
+      }).event
+    );
+    expect(isActionFailure(moveVaultRes)).toBe(false);
+    expect(moveVaultRes).toMatchObject({ action: 'moveGoalToVault', success: true });
+
+    // Over-move ($2.01 > $2.00) -> 409
+    const overMoveRes = await actions.moveGoalToVault(
+      makeActionEvent({
+        service,
+        session: setup.session,
+        fields: { goalId: g1.id, amount: '2.01' }
+      }).event
+    );
+    expect(isActionFailure(overMoveRes)).toBe(true);
+    if (isActionFailure(overMoveRes)) {
+      expect(overMoveRes.status).toBe(409);
+    }
+
+    // Pay out Lego Set WITHOUT archiving
+    const payoutKeepRes = await actions.payoutGoal(
+      makeActionEvent({
+        service,
+        session: setup.session,
+        fields: { goalId: g1.id, archiveAfter: 'false', note: 'Bought Lego' }
+      }).event
+    );
+    expect(isActionFailure(payoutKeepRes)).toBe(false);
+    expect(payoutKeepRes).toMatchObject({ action: 'payoutGoal', success: true });
+
+    // Paying out empty Lego Set -> 409
+    const emptyPayoutRes = await actions.payoutGoal(
+      makeActionEvent({
+        service,
+        session: setup.session,
+        fields: { goalId: g1.id, archiveAfter: 'false' }
+      }).event
+    );
+    expect(isActionFailure(emptyPayoutRes)).toBe(true);
+    if (isActionFailure(emptyPayoutRes)) {
+      expect(emptyPayoutRes.status).toBe(409);
+    }
+
+    // Pay out Skateboard WITH archiveAfter=true
+    const payoutArchiveRes = await actions.payoutGoal(
+      makeActionEvent({
+        service,
+        session: setup.session,
+        fields: { goalId: g2.id, archiveAfter: 'true' }
+      }).event
+    );
+    expect(isActionFailure(payoutArchiveRes)).toBe(false);
+    expect(payoutArchiveRes).toMatchObject({ action: 'payoutGoal', success: true });
+
+    // Archive Lego Set directly
+    const archiveRes = await actions.archiveGoal(
+      makeActionEvent({
+        service,
+        session: setup.session,
+        fields: { goalId: g1.id }
+      }).event
+    );
+    expect(isActionFailure(archiveRes)).toBe(false);
+    expect(archiveRes).toMatchObject({ action: 'archiveGoal', success: true });
+
+    // Load now has 0 active goals and Riley's Vault holds $1.50
+    const loadedFinal = await load({
+      locals: { familyService: service, session: setup.session }
+    } as Parameters<typeof load>[0]);
+    expect(loadedFinal?.activeGoals).toEqual([]);
+    expect(loadedFinal?.activeMembers.find((m: MemberView) => m.id === kidId)?.vaultCents).toBe(
+      150
+    );
+
+    // Kid session (403) and unauthenticated (401) rejected on all 5 actions
+    for (const [actionFn, fields] of [
+      [actions.updateGoalTarget, { goalId: g1.id, target: '5.00' }],
+      [actions.moveGoalToGoal, { sourceGoalId: g1.id, targetGoalId: g2.id, amount: '1.00' }],
+      [actions.moveGoalToVault, { goalId: g1.id, amount: '1.00' }],
+      [actions.payoutGoal, { goalId: g1.id, archiveAfter: 'false' }],
+      [actions.archiveGoal, { goalId: g1.id }]
     ] as const) {
       const kidRes = await actionFn(
         makeActionEvent({ service, session: kidDevice.session, fields }).event

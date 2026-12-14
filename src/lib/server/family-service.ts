@@ -49,7 +49,15 @@ import {
   type DepositToKidGoalInput,
   type DepositToKidGoalResult,
   type GoalsServiceMethods,
+  type ListKidGoalsForParentOptions,
+  type MoveGoalMoneyToGoalInput,
+  type MoveGoalMoneyToGoalResult,
+  type MoveGoalMoneyToVaultInput,
+  type MoveGoalMoneyToVaultResult,
   type ParentOnlyGoalAction,
+  type ParentUpdateGoalTargetInput,
+  type PayoutGoalInput,
+  type PayoutGoalResult,
   type UpdateKidGoalInput
 } from './goals-service';
 import {
@@ -149,6 +157,7 @@ import {
   type ExportedDocument,
   type FamilyRecord,
   type FamilyStore,
+  type GoalRecord,
   type HabitRecord,
   type MemberAllowance,
   type MemberRecord,
@@ -410,6 +419,7 @@ export interface FamilySettingsView {
   family: FamilyRecord;
   activeMembers: MemberView[];
   archivedMembers: MemberView[];
+  activeGoals: GoalRecord[];
   allowlistedParentEmails: string[];
   devices: DeviceSessionView[];
   beltLadder: BeltStep[];
@@ -591,7 +601,15 @@ export type {
   DepositToKidGoalInput,
   DepositToKidGoalResult,
   GoalsServiceMethods,
+  ListKidGoalsForParentOptions,
+  MoveGoalMoneyToGoalInput,
+  MoveGoalMoneyToGoalResult,
+  MoveGoalMoneyToVaultInput,
+  MoveGoalMoneyToVaultResult,
   ParentOnlyGoalAction,
+  ParentUpdateGoalTargetInput,
+  PayoutGoalInput,
+  PayoutGoalResult,
   UpdateKidGoalInput,
   KidWalletGoalItemView,
   KidWalletLedgerEntryView,
@@ -1263,7 +1281,9 @@ export function createFamilyService(deps: FamilyServiceDependencies): FamilyServ
     createError: (code, message) => new FamilyServiceError(code, message),
     requireStoreMethod: (method) => requireStoreMethod(deps.store, method),
     requireLiveSession,
-    requireActiveKidAccess
+    requireParentAccess,
+    requireActiveKidAccess,
+    toMemberView
   });
 
   const cashout = createCashoutMethods({
@@ -1798,11 +1818,18 @@ export function createFamilyService(deps: FamilyServiceDependencies): FamilyServ
 
       const listMembers = requireStoreMethod(deps.store, 'listMembers');
       const listSessions = requireStoreMethod(deps.store, 'listSessions');
+      const listGoalsFn =
+        typeof deps.store.listGoals === 'function' ? deps.store.listGoals.bind(deps.store) : null;
 
-      const [allMembers, allSessions] = await Promise.all([
+      const [allMembers, allSessions, rawActiveGoals] = await Promise.all([
         listMembers({ includeArchived: true }),
-        listSessions()
+        listSessions(),
+        listGoalsFn ? listGoalsFn({ includeArchived: false }) : Promise.resolve([])
       ]);
+
+      const activeGoals = [...rawActiveGoals].sort(
+        (a, b) => a.name.localeCompare(b.name, 'en-US') || a.id.localeCompare(b.id)
+      );
 
       const sortMembers = (a: MemberView, b: MemberView) => {
         if (a.role !== b.role) {
@@ -1838,6 +1865,7 @@ export function createFamilyService(deps: FamilyServiceDependencies): FamilyServ
         },
         activeMembers,
         archivedMembers,
+        activeGoals,
         allowlistedParentEmails: [...allowlistedParentEmails],
         devices,
         beltLadder: family.beltLadder.map((step) => ({ ...step }))

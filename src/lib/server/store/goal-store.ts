@@ -2,7 +2,11 @@ import {
   assertCents,
   computeGoalDepositCapCents,
   computeKidAvailableCents,
+  formatCents,
   makeGoalDepositLedgerIds,
+  makeGoalPayoutLedgerId,
+  makeGoalToGoalTransferLedgerIds,
+  makeGoalToVaultTransferLedgerIds,
   validateGoalName,
   validateGoalTargetCents
 } from '$lib/server/domain';
@@ -25,6 +29,7 @@ import {
 import {
   COLLECTIONS,
   StoreError,
+  type ArchiveGoalStoreInput,
   type CreateGoalInput,
   type DepositToGoalInput,
   type DepositToGoalResult,
@@ -32,13 +37,40 @@ import {
   type GoalRecord,
   type LedgerEntryRecord,
   type MemberRecord,
+  type MoveGoalMoneyToGoalStoreInput,
+  type MoveGoalMoneyToGoalStoreResult,
+  type MoveGoalMoneyToVaultStoreInput,
+  type MoveGoalMoneyToVaultStoreResult,
+  type PayoutGoalStoreInput,
+  type PayoutGoalStoreResult,
   type UpdateGoalInput
 } from './types';
 
 export type GoalStoreMethods = Pick<
   FamilyStore,
-  'getGoal' | 'createGoal' | 'updateGoal' | 'depositToGoal'
+  | 'getGoal'
+  | 'createGoal'
+  | 'updateGoal'
+  | 'depositToGoal'
+  | 'moveGoalMoneyToGoal'
+  | 'moveGoalMoneyToVault'
+  | 'payoutGoal'
+  | 'archiveGoal'
 >;
+
+function requireActiveKidMember(member: MemberRecord): void {
+  if (member.role !== 'kid') {
+    throw new StoreError('member_not_kid', `Member "${member.id}" is not a Kid.`);
+  }
+  if (member.archivedAt !== undefined) {
+    throw new StoreError('member_archived', `Kid "${member.name}" is archived.`);
+  }
+}
+
+function resolveOptionalNote(note: string | undefined, fallback: string): string {
+  const trimmed = typeof note === 'string' ? note.trim() : '';
+  return trimmed.length > 0 ? trimmed : fallback;
+}
 
 export function createGoalStore(ctx: StoreContext): GoalStoreMethods {
   return {
@@ -107,6 +139,17 @@ export function createGoalStore(ctx: StoreContext): GoalStoreMethods {
         if (input.kidId !== undefined && existing.kidId !== input.kidId) {
           throw new StoreError('goal_not_owner', 'You can only edit your own goals.');
         }
+
+        const memberRef = firestore.collection(COLLECTIONS.members).doc(existing.kidId);
+        const memberSnap = await tx.get(memberRef);
+        const member = requireDocFromSnapshot(
+          memberSnap,
+          parseMemberRecord,
+          'member_not_found',
+          `Member "${existing.kidId}" does not exist.`
+        );
+        requireActiveKidMember(member);
+
         if (existing.archivedAt !== undefined) {
           throw new StoreError('goal_archived', 'Archived goals cannot be edited.');
         }
@@ -300,6 +343,378 @@ export function createGoalStore(ctx: StoreContext): GoalStoreMethods {
         }
         throw error;
       }
+    },
+
+    async moveGoalMoneyToGoal(
+      input: MoveGoalMoneyToGoalStoreInput
+    ): Promise<MoveGoalMoneyToGoalStoreResult> {
+      assertCents(input.amountCents);
+      if (input.amountCents <= 0) {
+        throw new RangeError('Transfer amount must be a positive whole number of cents.');
+      }
+      if (input.sourceGoalId === input.targetGoalId) {
+        throw new StoreError('goal_same_target', 'Choose a different goal to move money into.');
+      }
+
+      try {
+        return await runFamilyTransaction(ctx, async ({ firestore, tx, famRef }) => {
+          const sourceRef = firestore.collection(COLLECTIONS.goals).doc(input.sourceGoalId);
+          const targetRef = firestore.collection(COLLECTIONS.goals).doc(input.targetGoalId);
+
+          const [famSnap, sourceSnap, targetSnap] = await Promise.all([
+            tx.get(famRef),
+            tx.get(sourceRef),
+            tx.get(targetRef)
+          ]);
+
+          const family = requireFamilyFromSnapshot(famSnap);
+          const sourceGoal = requireDocFromSnapshot(
+            sourceSnap,
+            parseGoalRecord,
+            'goal_not_found',
+            `Goal "${input.sourceGoalId}" does not exist.`
+          );
+          const targetGoal = requireDocFromSnapshot(
+            targetSnap,
+            parseGoalRecord,
+            'goal_not_found',
+            `Goal "${input.targetGoalId}" does not exist.`
+          );
+
+          if (sourceGoal.kidId !== targetGoal.kidId) {
+            throw new StoreError(
+              'goal_different_kid',
+              'Money can only be moved between goals belonging to the same kid.'
+            );
+          }
+
+          const memberRef = firestore.collection(COLLECTIONS.members).doc(sourceGoal.kidId);
+          const memberSnap = await tx.get(memberRef);
+          const member = requireDocFromSnapshot(
+            memberSnap,
+            parseMemberRecord,
+            'member_not_found',
+            `Member "${sourceGoal.kidId}" does not exist.`
+          );
+          requireActiveKidMember(member);
+
+          if (sourceGoal.archivedAt !== undefined || targetGoal.archivedAt !== undefined) {
+            throw new StoreError(
+              'goal_archived',
+              'Archived goals cannot send or receive transfers.'
+            );
+          }
+          if (input.amountCents > sourceGoal.balanceCents) {
+            throw new StoreError(
+              'insufficient_goal_balance',
+              `Cannot move ${formatCents(input.amountCents)} because "${sourceGoal.name}" holds ${formatCents(sourceGoal.balanceCents)}.`
+            );
+          }
+
+          const transferId =
+            input.transferId !== undefined
+              ? input.transferId.trim()
+              : firestore.collection(COLLECTIONS.ledger).doc().id;
+          const ledgerIds = makeGoalToGoalTransferLedgerIds(transferId);
+
+          const sourceLedgerRef = firestore
+            .collection(COLLECTIONS.ledger)
+            .doc(ledgerIds.sourceGoalId);
+          const targetLedgerRef = firestore
+            .collection(COLLECTIONS.ledger)
+            .doc(ledgerIds.targetGoalId);
+
+          const sourceNote = resolveOptionalNote(input.note, `Moved to ${targetGoal.name}`);
+          const targetNote = resolveOptionalNote(input.note, `Moved from ${sourceGoal.name}`);
+
+          const sourceLedgerEntry: LedgerEntryRecord = {
+            id: ledgerIds.sourceGoalId,
+            kidId: member.id,
+            place: 'goal',
+            goalId: sourceGoal.id,
+            amountCents: -input.amountCents,
+            kind: 'goal_transfer_out',
+            refId: transferId,
+            note: sourceNote,
+            by: input.by,
+            at: input.at
+          };
+          const targetLedgerEntry: LedgerEntryRecord = {
+            id: ledgerIds.targetGoalId,
+            kidId: member.id,
+            place: 'goal',
+            goalId: targetGoal.id,
+            amountCents: input.amountCents,
+            kind: 'goal_transfer_in',
+            refId: transferId,
+            note: targetNote,
+            by: input.by,
+            at: input.at
+          };
+
+          const updatedSource: GoalRecord = {
+            ...sourceGoal,
+            balanceCents: sourceGoal.balanceCents - input.amountCents
+          };
+          const updatedTarget: GoalRecord = {
+            ...targetGoal,
+            balanceCents: targetGoal.balanceCents + input.amountCents
+          };
+
+          tx.update(sourceRef, { balanceCents: updatedSource.balanceCents });
+          tx.update(targetRef, { balanceCents: updatedTarget.balanceCents });
+          tx.create(sourceLedgerRef, serializeLedgerEntryRecord(sourceLedgerEntry));
+          tx.create(targetLedgerRef, serializeLedgerEntryRecord(targetLedgerEntry));
+          bumpFamilyRevision(tx, famRef, family);
+
+          return {
+            sourceGoal: updatedSource,
+            targetGoal: updatedTarget,
+            sourceLedgerEntry,
+            targetLedgerEntry
+          };
+        });
+      } catch (error) {
+        if (isAlreadyExistsError(error)) {
+          throw new StoreError(
+            'ledger_entry_already_exists',
+            'This goal transfer has already been recorded.'
+          );
+        }
+        throw error;
+      }
+    },
+
+    async moveGoalMoneyToVault(
+      input: MoveGoalMoneyToVaultStoreInput
+    ): Promise<MoveGoalMoneyToVaultStoreResult> {
+      assertCents(input.amountCents);
+      if (input.amountCents <= 0) {
+        throw new RangeError('Transfer amount must be a positive whole number of cents.');
+      }
+
+      try {
+        return await runFamilyTransaction(ctx, async ({ firestore, tx, famRef }) => {
+          const goalRef = firestore.collection(COLLECTIONS.goals).doc(input.goalId);
+          const [famSnap, goalSnap] = await Promise.all([tx.get(famRef), tx.get(goalRef)]);
+
+          const family = requireFamilyFromSnapshot(famSnap);
+          const goal = requireDocFromSnapshot(
+            goalSnap,
+            parseGoalRecord,
+            'goal_not_found',
+            `Goal "${input.goalId}" does not exist.`
+          );
+
+          const memberRef = firestore.collection(COLLECTIONS.members).doc(goal.kidId);
+          const memberSnap = await tx.get(memberRef);
+          const member = requireDocFromSnapshot(
+            memberSnap,
+            parseMemberRecord,
+            'member_not_found',
+            `Member "${goal.kidId}" does not exist.`
+          );
+          requireActiveKidMember(member);
+
+          if (goal.archivedAt !== undefined) {
+            throw new StoreError('goal_archived', 'Cannot move money out of an archived goal.');
+          }
+          if (input.amountCents > goal.balanceCents) {
+            throw new StoreError(
+              'insufficient_goal_balance',
+              `Cannot move ${formatCents(input.amountCents)} because "${goal.name}" holds ${formatCents(goal.balanceCents)}.`
+            );
+          }
+
+          const transferId =
+            input.transferId !== undefined
+              ? input.transferId.trim()
+              : firestore.collection(COLLECTIONS.ledger).doc().id;
+          const ledgerIds = makeGoalToVaultTransferLedgerIds(transferId);
+
+          const goalLedgerRef = firestore.collection(COLLECTIONS.ledger).doc(ledgerIds.goalId);
+          const vaultLedgerRef = firestore.collection(COLLECTIONS.ledger).doc(ledgerIds.vaultId);
+
+          const note = resolveOptionalNote(input.note, `Moved from ${goal.name} to Vault`);
+
+          const goalLedgerEntry: LedgerEntryRecord = {
+            id: ledgerIds.goalId,
+            kidId: member.id,
+            place: 'goal',
+            goalId: goal.id,
+            amountCents: -input.amountCents,
+            kind: 'goal_transfer_out',
+            refId: transferId,
+            note,
+            by: input.by,
+            at: input.at
+          };
+          const vaultLedgerEntry: LedgerEntryRecord = {
+            id: ledgerIds.vaultId,
+            kidId: member.id,
+            place: 'vault',
+            amountCents: input.amountCents,
+            kind: 'vault_deposit',
+            refId: transferId,
+            note,
+            by: input.by,
+            at: input.at
+          };
+
+          const updatedGoal: GoalRecord = {
+            ...goal,
+            balanceCents: goal.balanceCents - input.amountCents
+          };
+          const updatedMember: MemberRecord = {
+            ...member,
+            vaultCents: member.vaultCents + input.amountCents
+          };
+
+          tx.update(goalRef, { balanceCents: updatedGoal.balanceCents });
+          tx.update(memberRef, { vaultCents: updatedMember.vaultCents });
+          tx.create(goalLedgerRef, serializeLedgerEntryRecord(goalLedgerEntry));
+          tx.create(vaultLedgerRef, serializeLedgerEntryRecord(vaultLedgerEntry));
+          bumpFamilyRevision(tx, famRef, family);
+
+          return {
+            goal: updatedGoal,
+            member: updatedMember,
+            goalLedgerEntry,
+            vaultLedgerEntry
+          };
+        });
+      } catch (error) {
+        if (isAlreadyExistsError(error)) {
+          throw new StoreError(
+            'ledger_entry_already_exists',
+            'This goal-to-Vault transfer has already been recorded.'
+          );
+        }
+        throw error;
+      }
+    },
+
+    async payoutGoal(input: PayoutGoalStoreInput): Promise<PayoutGoalStoreResult> {
+      try {
+        return await runFamilyTransaction(ctx, async ({ firestore, tx, famRef }) => {
+          const goalRef = firestore.collection(COLLECTIONS.goals).doc(input.goalId);
+          const [famSnap, goalSnap] = await Promise.all([tx.get(famRef), tx.get(goalRef)]);
+
+          const family = requireFamilyFromSnapshot(famSnap);
+          const goal = requireDocFromSnapshot(
+            goalSnap,
+            parseGoalRecord,
+            'goal_not_found',
+            `Goal "${input.goalId}" does not exist.`
+          );
+
+          const memberRef = firestore.collection(COLLECTIONS.members).doc(goal.kidId);
+          const memberSnap = await tx.get(memberRef);
+          const member = requireDocFromSnapshot(
+            memberSnap,
+            parseMemberRecord,
+            'member_not_found',
+            `Member "${goal.kidId}" does not exist.`
+          );
+          requireActiveKidMember(member);
+
+          if (goal.archivedAt !== undefined) {
+            throw new StoreError('goal_archived', 'Archived goals cannot be paid out.');
+          }
+          if (goal.balanceCents <= 0) {
+            throw new StoreError('goal_empty', `"${goal.name}" has no saved money to pay out.`);
+          }
+
+          const paidOutCents = goal.balanceCents;
+          const payoutId =
+            input.payoutId !== undefined
+              ? input.payoutId.trim()
+              : firestore.collection(COLLECTIONS.ledger).doc().id;
+          const ledgerId = makeGoalPayoutLedgerId(payoutId);
+          const ledgerRef = firestore.collection(COLLECTIONS.ledger).doc(ledgerId);
+          const note = resolveOptionalNote(input.note, `Paid out ${goal.name}`);
+
+          const ledgerEntry: LedgerEntryRecord = {
+            id: ledgerId,
+            kidId: member.id,
+            place: 'goal',
+            goalId: goal.id,
+            amountCents: -paidOutCents,
+            kind: 'goal_payout',
+            refId: payoutId,
+            note,
+            by: input.by,
+            at: input.at
+          };
+
+          const updatedGoal: GoalRecord = {
+            ...goal,
+            balanceCents: 0
+          };
+          const goalUpdate: Record<string, unknown> = { balanceCents: 0 };
+          if (input.archiveAfter === true) {
+            updatedGoal.archivedAt = input.at;
+            goalUpdate.archivedAt = input.at;
+          }
+
+          tx.update(goalRef, goalUpdate);
+          tx.create(ledgerRef, serializeLedgerEntryRecord(ledgerEntry));
+          bumpFamilyRevision(tx, famRef, family);
+
+          return {
+            goal: updatedGoal,
+            paidOutCents,
+            ledgerEntry
+          };
+        });
+      } catch (error) {
+        if (isAlreadyExistsError(error)) {
+          throw new StoreError(
+            'ledger_entry_already_exists',
+            'This goal payout has already been recorded.'
+          );
+        }
+        throw error;
+      }
+    },
+
+    async archiveGoal(input: ArchiveGoalStoreInput): Promise<GoalRecord> {
+      return runFamilyTransaction(ctx, async ({ firestore, tx, famRef }) => {
+        const goalRef = firestore.collection(COLLECTIONS.goals).doc(input.goalId);
+        const [famSnap, goalSnap] = await Promise.all([tx.get(famRef), tx.get(goalRef)]);
+
+        const family = requireFamilyFromSnapshot(famSnap);
+        const goal = requireDocFromSnapshot(
+          goalSnap,
+          parseGoalRecord,
+          'goal_not_found',
+          `Goal "${input.goalId}" does not exist.`
+        );
+
+        const memberRef = firestore.collection(COLLECTIONS.members).doc(goal.kidId);
+        const memberSnap = await tx.get(memberRef);
+        const member = requireDocFromSnapshot(
+          memberSnap,
+          parseMemberRecord,
+          'member_not_found',
+          `Member "${goal.kidId}" does not exist.`
+        );
+        requireActiveKidMember(member);
+
+        if (goal.archivedAt !== undefined) {
+          throw new StoreError('goal_archived', `"${goal.name}" is already archived.`);
+        }
+
+        const updatedGoal: GoalRecord = {
+          ...goal,
+          archivedAt: input.archivedAt
+        };
+
+        tx.update(goalRef, { archivedAt: input.archivedAt });
+        bumpFamilyRevision(tx, famRef, family);
+
+        return updatedGoal;
+      });
     }
   };
 }

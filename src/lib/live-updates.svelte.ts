@@ -1,8 +1,12 @@
 export const LIVE_UPDATE_POLL_INTERVAL_MS = 30_000;
 
+export interface LiveUpdatesPageShowEventLike {
+  readonly persisted?: boolean;
+}
+
 export interface LiveUpdatesWindowLike {
-  addEventListener(type: string, listener: () => void): void;
-  removeEventListener(type: string, listener: () => void): void;
+  addEventListener(type: string, listener: (event?: LiveUpdatesPageShowEventLike) => void): void;
+  removeEventListener(type: string, listener: (event?: LiveUpdatesPageShowEventLike) => void): void;
 }
 
 export interface LiveUpdatesDocumentLike {
@@ -97,6 +101,12 @@ export function startLiveUpdates(options: StartLiveUpdatesOptions): LiveUpdatesC
     void triggerReload();
   };
 
+  const handlePageShow = (event?: LiveUpdatesPageShowEventLike) => {
+    if (event?.persisted) {
+      void triggerReload();
+    }
+  };
+
   const handleVisibilityChange = () => {
     if (doc && doc.visibilityState === 'visible') {
       void triggerReload();
@@ -104,6 +114,7 @@ export function startLiveUpdates(options: StartLiveUpdatesOptions): LiveUpdatesC
   };
 
   win?.addEventListener('focus', handleFocus);
+  win?.addEventListener('pageshow', handlePageShow);
   doc?.addEventListener('visibilitychange', handleVisibilityChange);
 
   const timer = setInterval(() => {
@@ -123,6 +134,7 @@ export function startLiveUpdates(options: StartLiveUpdatesOptions): LiveUpdatesC
       stopped = true;
       clearInterval(timer);
       win?.removeEventListener('focus', handleFocus);
+      win?.removeEventListener('pageshow', handlePageShow);
       doc?.removeEventListener('visibilitychange', handleVisibilityChange);
     }
   };

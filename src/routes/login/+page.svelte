@@ -20,6 +20,11 @@
     type Auth
   } from 'firebase/auth';
   import { Button, Separator } from 'bits-ui';
+  import {
+    isStandaloneDisplayMode,
+    resolveFirebaseAuthDomain,
+    shouldUseRedirectForGoogleSignIn
+  } from '$lib/pwa/standalone';
   import type { PageData } from './$types';
 
   const FIREBASE_CLIENT_APP_NAME = 'choredojo-client';
@@ -32,26 +37,18 @@
   let emulatorName = $state('');
   let emulatorConnected = false;
 
-  function isStandalonePwa(): boolean {
-    if (typeof window === 'undefined') {
-      return false;
-    }
-    const nav = window.navigator as Navigator & { standalone?: boolean };
-    return (
-      nav.standalone === true || window.matchMedia?.('(display-mode: standalone)').matches === true
-    );
-  }
-
   async function getClientFirebaseAuth(): Promise<Auth> {
     const config = data.firebaseConfig;
     if (!config.configured) {
       throw new Error('Google sign-in is not configured on this server.');
     }
 
-    const useOwnAuthProxy =
-      config.mode === 'firebase' &&
-      typeof window !== 'undefined' &&
-      window.location.protocol === 'https:';
+    const authDomain = resolveFirebaseAuthDomain({
+      mode: config.mode,
+      authDomain: config.authDomain,
+      protocol: typeof window !== 'undefined' ? window.location.protocol : undefined,
+      host: typeof window !== 'undefined' ? window.location.host : undefined
+    });
 
     const existing = getApps().find((app) => app.name === FIREBASE_CLIENT_APP_NAME);
     const app: FirebaseApp =
@@ -59,7 +56,7 @@
       initializeApp(
         {
           apiKey: config.apiKey,
-          authDomain: useOwnAuthProxy ? window.location.host : config.authDomain,
+          authDomain,
           projectId: config.projectId,
           appId: config.appId
         },
@@ -126,7 +123,12 @@
       const provider = new GoogleAuthProvider();
       provider.setCustomParameters({ prompt: 'select_account' });
 
-      if (data.firebaseConfig.mode === 'firebase' && isStandalonePwa()) {
+      if (
+        shouldUseRedirectForGoogleSignIn({
+          mode: data.firebaseConfig.mode,
+          isStandalone: isStandaloneDisplayMode()
+        })
+      ) {
         await signInWithRedirect(auth, provider);
         return;
       }

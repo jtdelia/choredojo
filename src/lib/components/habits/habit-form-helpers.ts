@@ -13,6 +13,13 @@ export interface ParsedKidHabitsInput {
   habitIds: string[];
 }
 
+export interface ParsedParentHabitCheckInput {
+  kidId: string;
+  habitId: string;
+  date: string;
+  checked: boolean;
+}
+
 function readStringField(formData: FormData, key: string): string {
   const value = formData.get(key);
   return typeof value === 'string' ? value : '';
@@ -94,5 +101,39 @@ export function toggleKidHabitSelection(
   return {
     habitIds: [...currentHabitIds, habitId],
     limitReached: false
+  };
+}
+
+export function parseParentHabitCheckFormData(
+  formData: FormData
+): { ok: true; input: ParsedParentHabitCheckInput } | { ok: false; error: string } {
+  const kidId = readStringField(formData, 'kidId').trim();
+  if (kidId.length === 0) {
+    return { ok: false, error: 'Kid is required.' };
+  }
+
+  const habitId = readStringField(formData, 'habitId').trim();
+  if (habitId.length === 0) {
+    return { ok: false, error: 'Habit is required.' };
+  }
+
+  const date = readStringField(formData, 'date').trim();
+  if (date.length === 0) {
+    return { ok: false, error: 'Date is required.' };
+  }
+
+  const rawChecked = readStringField(formData, 'checked').trim().toLowerCase();
+  let checked: boolean;
+  if (rawChecked === 'true' || rawChecked === '1' || rawChecked === 'on') {
+    checked = true;
+  } else if (rawChecked === 'false' || rawChecked === '0' || rawChecked === 'off') {
+    checked = false;
+  } else {
+    return { ok: false, error: 'Checked state must be true or false.' };
+  }
+
+  return {
+    ok: true,
+    input: { kidId, habitId, date, checked }
   };
 }

@@ -35,6 +35,7 @@ import {
   type DeviceLinkRecord,
   type FamilyRecord,
   type GoalRecord,
+  type HabitCheckRecord,
   type HabitRecord,
   type LedgerEntryRecord,
   type MemberAllowance,
@@ -927,6 +928,45 @@ export function serializeHabitRecord(record: HabitRecord): Record<string, unknow
     doc.archivedAt = record.archivedAt;
   }
   return doc;
+}
+
+export function parseHabitCheckRecord(id: string, data: Record<string, unknown>): HabitCheckRecord {
+  if (typeof data.kidId !== 'string' || data.kidId.trim() === '') {
+    throw new StoreError('invalid_document', `Invalid habitChecks/${id}: "kidId" is required.`);
+  }
+  if (typeof data.habitId !== 'string' || data.habitId.trim() === '') {
+    throw new StoreError('invalid_document', `Invalid habitChecks/${id}: "habitId" is required.`);
+  }
+  if (typeof data.date !== 'string') {
+    throw new StoreError('invalid_document', `Invalid habitChecks/${id}: "date" is required.`);
+  }
+  let date;
+  try {
+    date = parseLocalDay(data.date);
+  } catch {
+    throw new StoreError(
+      'invalid_document',
+      `Invalid habitChecks/${id}: "date" must be a valid YYYY-MM-DD local day.`
+    );
+  }
+  return {
+    id,
+    kidId: data.kidId,
+    habitId: data.habitId,
+    date,
+    checkedAt: typeof data.checkedAt === 'string' ? data.checkedAt : '',
+    checkedBy: typeof data.checkedBy === 'string' ? data.checkedBy : ''
+  };
+}
+
+export function serializeHabitCheckRecord(record: HabitCheckRecord): Record<string, unknown> {
+  return {
+    kidId: record.kidId,
+    habitId: record.habitId,
+    date: record.date,
+    checkedAt: record.checkedAt,
+    checkedBy: record.checkedBy
+  };
 }
 
 export function parseSessionRecord(

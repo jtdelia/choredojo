@@ -5,6 +5,7 @@
   import ChoreEditorSheet from '$lib/components/chores/ChoreEditorSheet.svelte';
   import type { ChorePrefillHabitClientView } from '$lib/components/chores/chore-form-helpers';
   import HabitEditorSheet from '$lib/components/habits/HabitEditorSheet.svelte';
+  import HabitWeekGrid from '$lib/components/habits/HabitWeekGrid.svelte';
   import {
     MAX_HABITS_PER_KID,
     toggleKidHabitSelection
@@ -168,10 +169,11 @@
   <section aria-labelledby="kid-habits-picker-heading" class="space-y-4">
     <div class="space-y-1">
       <h2 id="kid-habits-picker-heading" class="text-lg font-bold text-ink">
-        Per-kid habit picker
+        Kid habits &amp; week grid
       </h2>
       <p class="text-sm text-ink-secondary">
-        Pick up to {data.maxHabitsPerKid} daily habits per kid, or turn any habit into a paid chore.
+        Track each kid's Monday–Sunday week, pick up to {data.maxHabitsPerKid} daily habits, or turn any
+        habit into a paid chore.
       </p>
     </div>
 
@@ -190,7 +192,7 @@
         </p>
       </div>
     {:else if selectedKidHabits}
-      <nav aria-label="Select kid for habit picker" class="flex flex-wrap items-center gap-2">
+      <nav aria-label="Select kid for habits" class="flex flex-wrap items-center gap-2">
         {#each data.kidHabits as entry (entry.kid.id)}
           {@const active = entry.kid.id === selectedKidHabits.kid.id}
           <a
@@ -212,6 +214,19 @@
           </a>
         {/each}
       </nav>
+
+      <HabitWeekGrid
+        kid={selectedKidHabits.kid}
+        weekStart={data.weekStart}
+        weekEnd={data.weekEnd}
+        weekDays={data.weekDays}
+        rows={selectedKidHabits.weekRows}
+        onError={(message) => {
+          bannerTone = 'danger';
+          bannerMessage = message;
+          showChoresLink = false;
+        }}
+      />
 
       <div class="rounded-2xl border border-border bg-surface p-4 shadow-sm sm:p-5">
         <div class="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-3">

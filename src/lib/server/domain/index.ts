@@ -50,13 +50,19 @@ export {
   type ResolvedIcon
 } from '../../icons';
 export {
+  classifyHabitWeekDate,
+  getMondaySundayWeek,
   HABIT_NAME_MAX_LENGTH,
   HABIT_NAME_MIN_LENGTH,
+  makeHabitCheckId,
   MAX_HABITS_PER_KID,
   validateHabitInput,
   validateKidHabitIds,
   type HabitValidationInput,
-  type ValidatedHabitFields
+  type HabitWeekDateClassification,
+  type HabitWeekDay,
+  type ValidatedHabitFields,
+  type WeekDayTemporalStatus
 } from './habits';
 export {
   computeKidAvailableCents,

@@ -1,20 +1,30 @@
 import {
+  classifyHabitWeekDate,
+  getMondaySundayWeek,
   MAX_HABITS_PER_KID,
+  parseLocalDay,
   STARTER_HABIT_PRESETS,
   toLocalDay,
   validateHabitInput,
   validateKidHabitIds,
   type Clock,
-  type LocalDay
+  type HabitWeekDay,
+  type LocalDay,
+  type WeekDayTemporalStatus
 } from './domain';
-import { mapStoreError, type KidSummary, type ParentAccessContext } from './core-loop-service';
+import {
+  mapStoreError,
+  type ActiveKidAccessContext,
+  type KidSummary,
+  type ParentAccessContext
+} from './core-loop-service';
 import type {
   FamilyServiceErrorCode,
   FamilyServiceStore,
   MemberView,
   SessionContext
 } from './family-service';
-import type { FamilyStore, HabitRecord, MemberRecord } from './store';
+import type { FamilyStore, HabitCheckRecord, HabitRecord, MemberRecord } from './store';
 
 export interface CreateFamilyHabitInput {
   name: string;
@@ -29,12 +39,38 @@ export interface ParentHabitItemView {
   assignedKidIds: string[];
 }
 
+export type ParentHabitWeekDayView = HabitWeekDay;
+
+export interface ParentHabitWeekCellView {
+  date: LocalDay;
+  status: WeekDayTemporalStatus;
+  editable: boolean;
+  checked: boolean;
+}
+
+export interface ParentHabitWeekRowView {
+  habitId: string;
+  name: string;
+  icon: string;
+  cells: ParentHabitWeekCellView[];
+}
+
 export interface ParentKidHabitsView {
   kid: KidSummary;
   habitIds: string[];
   habits: ParentHabitItemView[];
+  weekRows: ParentHabitWeekRowView[];
   count: number;
   maxHabits: number;
+}
+
+export interface ParentKidHabitWeekGridView {
+  today: LocalDay;
+  weekStart: LocalDay;
+  weekEnd: LocalDay;
+  weekDays: ParentHabitWeekDayView[];
+  kid: KidSummary;
+  rows: ParentHabitWeekRowView[];
 }
 
 export interface ParentHabitsViewOptions {
@@ -43,11 +79,36 @@ export interface ParentHabitsViewOptions {
 
 export interface ParentHabitsView {
   today: LocalDay;
+  weekStart: LocalDay;
+  weekEnd: LocalDay;
+  weekDays: ParentHabitWeekDayView[];
   maxHabitsPerKid: number;
   selectedKidId: string | null;
   kids: KidSummary[];
   pool: ParentHabitItemView[];
   kidHabits: ParentKidHabitsView[];
+}
+
+export interface ToggleHabitCheckResult {
+  id: string;
+  kidId: string;
+  habitId: string;
+  date: LocalDay;
+  checked: boolean;
+  changed: boolean;
+  isPastDay: boolean;
+  checkedAt?: string;
+  checkedBy?: string;
+}
+
+export interface PastHabitCheckChangedEvent {
+  kidId: string;
+  habitId: string;
+  date: LocalDay;
+  checked: boolean;
+  actorId: string;
+  now: Date;
+  timezone: string;
 }
 
 export interface ChorePrefillHabitView {
@@ -67,7 +128,12 @@ export interface HabitsRuntimeContext {
     session: SessionContext | null | undefined,
     now: Date
   ) => Promise<ParentAccessContext>;
+  requireActiveKidAccess: (
+    session: SessionContext | null | undefined,
+    now: Date
+  ) => Promise<ActiveKidAccessContext>;
   toMemberView: (record: MemberRecord, now: Date) => MemberView;
+  onPastHabitCheckChanged?: (event: PastHabitCheckChangedEvent) => Promise<void>;
 }
 
 export interface HabitsServiceMethods {
@@ -79,6 +145,10 @@ export interface HabitsServiceMethods {
     session: SessionContext | null | undefined,
     options?: ParentHabitsViewOptions
   ): Promise<ParentHabitsView>;
+  getParentHabitWeekGrid(
+    session: SessionContext | null | undefined,
+    kidId: string
+  ): Promise<ParentKidHabitWeekGridView>;
   createHabit(
     session: SessionContext | null | undefined,
     input: CreateFamilyHabitInput
@@ -89,6 +159,18 @@ export interface HabitsServiceMethods {
     kidId: string,
     habitIds: readonly string[]
   ): Promise<MemberView>;
+  toggleKidHabitCheck(
+    session: SessionContext | null | undefined,
+    habitId: string,
+    checked: boolean
+  ): Promise<ToggleHabitCheckResult>;
+  toggleParentHabitCheck(
+    session: SessionContext | null | undefined,
+    kidId: string,
+    habitId: string,
+    date: LocalDay,
+    checked: boolean
+  ): Promise<ToggleHabitCheckResult>;
   getHabitForChorePrefill(
     session: SessionContext | null | undefined,
     habitId: string,
@@ -166,6 +248,33 @@ function requireNonEmptyId(
   return trimmed;
 }
 
+function buildWeekRowsForKid(
+  kidId: string,
+  assignedHabits: readonly Pick<HabitRecord, 'id' | 'name' | 'icon'>[],
+  weekDays: readonly ParentHabitWeekDayView[],
+  checkedKeys: ReadonlySet<string>
+): ParentHabitWeekRowView[] {
+  return assignedHabits.map((habit) => ({
+    habitId: habit.id,
+    name: habit.name,
+    icon: habit.icon,
+    cells: weekDays.map((day) => ({
+      date: day.date,
+      status: day.status,
+      editable: day.editable,
+      checked: checkedKeys.has(`${kidId}:${habit.id}:${day.date}`)
+    }))
+  }));
+}
+
+function buildCheckedKeySet(checks: readonly HabitCheckRecord[]): Set<string> {
+  const keys = new Set<string>();
+  for (const check of checks) {
+    keys.add(`${check.kidId}:${check.habitId}:${check.date}`);
+  }
+  return keys;
+}
+
 export function createHabitsMethods(ctx: HabitsRuntimeContext): HabitsServiceMethods {
   async function loadAllHabitsWithStarters(): Promise<HabitRecord[]> {
     const listHabits = ctx.requireStoreMethod('listHabits');
@@ -204,12 +313,19 @@ export function createHabitsMethods(ctx: HabitsRuntimeContext): HabitsServiceMet
       const now = ctx.clock.now();
       const { family } = await ctx.requireParentAccess(session, now);
       const today = toLocalDay(now, family.timezone);
+      const weekDays = getMondaySundayWeek(today);
+      const weekStart = weekDays[0].date;
+      const weekEnd = weekDays[6].date;
 
       const listMembers = ctx.requireStoreMethod('listMembers');
-      const [activeMembers, allHabits] = await Promise.all([
+      const listHabitChecksInRange = ctx.requireStoreMethod('listHabitChecksInRange');
+      const [activeMembers, allHabits, weekChecks] = await Promise.all([
         listMembers({ includeArchived: false }),
-        loadAllHabitsWithStarters()
+        loadAllHabitsWithStarters(),
+        listHabitChecksInRange(weekStart, weekEnd)
       ]);
+
+      const checkedKeys = buildCheckedKeySet(weekChecks);
 
       const activeKids = activeMembers
         .filter((member) => member.role === 'kid')
@@ -255,6 +371,7 @@ export function createHabitsMethods(ctx: HabitsRuntimeContext): HabitsServiceMet
           kid: toKidSummary(kid),
           habitIds: resolvedIds,
           habits: resolvedHabits,
+          weekRows: buildWeekRowsForKid(kid.id, resolvedHabits, weekDays, checkedKeys),
           count: resolvedIds.length,
           maxHabits: MAX_HABITS_PER_KID
         };
@@ -271,11 +388,66 @@ export function createHabitsMethods(ctx: HabitsRuntimeContext): HabitsServiceMet
 
       return {
         today,
+        weekStart,
+        weekEnd,
+        weekDays,
         maxHabitsPerKid: MAX_HABITS_PER_KID,
         selectedKidId,
         kids,
         pool,
         kidHabits
+      };
+    },
+
+    async getParentHabitWeekGrid(
+      session: SessionContext | null | undefined,
+      kidId: string
+    ): Promise<ParentKidHabitWeekGridView> {
+      const now = ctx.clock.now();
+      const { family } = await ctx.requireParentAccess(session, now);
+      const validKidId = requireNonEmptyId(kidId, 'Kid ID', ctx.createError);
+      const today = toLocalDay(now, family.timezone);
+      const weekDays = getMondaySundayWeek(today);
+      const weekStart = weekDays[0].date;
+      const weekEnd = weekDays[6].date;
+
+      const getMember = ctx.requireStoreMethod('getMember');
+      const listHabits = ctx.requireStoreMethod('listHabits');
+      const listHabitChecksForKidInRange = ctx.requireStoreMethod('listHabitChecksForKidInRange');
+
+      const [member, allHabits, weekChecks] = await Promise.all([
+        getMember(validKidId),
+        listHabits({ includeArchived: false }),
+        listHabitChecksForKidInRange(validKidId, weekStart, weekEnd)
+      ]);
+
+      if (!member) {
+        throw ctx.createError('not_found', `Member "${validKidId}" does not exist.`);
+      }
+      if (member.role !== 'kid') {
+        throw ctx.createError('conflict', `Member "${validKidId}" is not a kid.`);
+      }
+      if (member.archivedAt !== undefined) {
+        throw ctx.createError('forbidden', `Kid "${validKidId}" is archived.`);
+      }
+
+      const habitById = new Map<string, HabitRecord>(allHabits.map((habit) => [habit.id, habit]));
+      const assignedHabits: HabitRecord[] = [];
+      for (const habitId of member.habitIds) {
+        const habit = habitById.get(habitId);
+        if (habit) {
+          assignedHabits.push(habit);
+        }
+      }
+
+      const checkedKeys = buildCheckedKeySet(weekChecks);
+      return {
+        today,
+        weekStart,
+        weekEnd,
+        weekDays,
+        kid: toKidSummary(member),
+        rows: buildWeekRowsForKid(member.id, assignedHabits, weekDays, checkedKeys)
       };
     },
 
@@ -350,6 +522,121 @@ export function createHabitsMethods(ctx: HabitsRuntimeContext): HabitsServiceMet
       } catch (error) {
         throw mapStoreError(error, ctx.createError);
       }
+    },
+
+    async toggleKidHabitCheck(
+      session: SessionContext | null | undefined,
+      habitId: string,
+      checked: boolean
+    ): Promise<ToggleHabitCheckResult> {
+      const now = ctx.clock.now();
+      const { kid, today } = await ctx.requireActiveKidAccess(session, now);
+      const validHabitId = requireNonEmptyId(habitId, 'Habit ID', ctx.createError);
+      if (typeof checked !== 'boolean') {
+        throw ctx.createError('validation_error', 'Habit checked state must be a boolean.');
+      }
+
+      const setHabitCheck = ctx.requireStoreMethod('setHabitCheck');
+      try {
+        const result = await setHabitCheck({
+          kidId: kid.id,
+          habitId: validHabitId,
+          date: today,
+          checked,
+          checkedBy: kid.id,
+          checkedAt: now.toISOString()
+        });
+        return {
+          id: result.id,
+          kidId: result.kidId,
+          habitId: result.habitId,
+          date: result.date,
+          checked: result.checked,
+          changed: result.changed,
+          isPastDay: false,
+          ...(result.record
+            ? { checkedAt: result.record.checkedAt, checkedBy: result.record.checkedBy }
+            : {})
+        };
+      } catch (error) {
+        throw mapStoreError(error, ctx.createError);
+      }
+    },
+
+    async toggleParentHabitCheck(
+      session: SessionContext | null | undefined,
+      kidId: string,
+      habitId: string,
+      date: LocalDay,
+      checked: boolean
+    ): Promise<ToggleHabitCheckResult> {
+      const now = ctx.clock.now();
+      const { actor, family } = await ctx.requireParentAccess(session, now);
+      const validKidId = requireNonEmptyId(kidId, 'Kid ID', ctx.createError);
+      const validHabitId = requireNonEmptyId(habitId, 'Habit ID', ctx.createError);
+      if (typeof checked !== 'boolean') {
+        throw ctx.createError('validation_error', 'Habit checked state must be a boolean.');
+      }
+
+      let validDate: LocalDay;
+      try {
+        validDate = parseLocalDay(date);
+      } catch {
+        throw ctx.createError('validation_error', 'Date must be a valid local day (YYYY-MM-DD).');
+      }
+
+      const today = toLocalDay(now, family.timezone);
+      const classification = classifyHabitWeekDate(validDate, today);
+      if (!classification.inCurrentWeek) {
+        throw ctx.createError(
+          'validation_error',
+          'Only days in the current Monday–Sunday week can be edited.'
+        );
+      }
+      if (classification.status === 'future') {
+        throw ctx.createError('validation_error', 'Future days cannot be checked.');
+      }
+
+      const setHabitCheck = ctx.requireStoreMethod('setHabitCheck');
+      let result;
+      try {
+        result = await setHabitCheck({
+          kidId: validKidId,
+          habitId: validHabitId,
+          date: validDate,
+          checked,
+          checkedBy: actor.id,
+          checkedAt: now.toISOString()
+        });
+      } catch (error) {
+        throw mapStoreError(error, ctx.createError);
+      }
+
+      const isPastDay = classification.status === 'past';
+      if (result.changed && isPastDay && ctx.onPastHabitCheckChanged) {
+        await ctx.onPastHabitCheckChanged({
+          kidId: result.kidId,
+          habitId: result.habitId,
+          date: result.date,
+          checked: result.checked,
+          actorId: actor.id,
+          now,
+          timezone: family.timezone
+        });
+      }
+
+      return {
+        id: result.id,
+        kidId: result.kidId,
+        habitId: result.habitId,
+        date: result.date,
+        checked: result.checked,
+        changed: result.changed,
+        isPastDay,
+        ...(result.record
+          ? { checkedAt: result.record.checkedAt, checkedBy: result.record.checkedBy }
+          : {})
+      };
     },
 
     async getHabitForChorePrefill(

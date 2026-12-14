@@ -1,5 +1,10 @@
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
-import { MAX_HABITS_PER_KID, STARTER_HABIT_PRESETS } from '$lib/server/domain';
+import {
+  makeHabitCheckId,
+  MAX_HABITS_PER_KID,
+  parseLocalDay,
+  STARTER_HABIT_PRESETS
+} from '$lib/server/domain';
 import {
   clearEmulators,
   disposeTestAdminApp,
@@ -200,6 +205,203 @@ describe('habit-store (emulator integration)', () => {
     });
 
     // Zero ledger entries created across all habit operations
+    expect(await store.listLedgerEntries()).toEqual([]);
+  });
+
+  it('persists and deletes deterministic habitChecks/{kidId}_{habitId}_{date} docs with range queries, validation, rev bumps, and zero ledger writes', async () => {
+    const { db, store, parent, riley, sam } = await seedFamily();
+    const starters = await store.ensureStarterHabits(STARTER_HABIT_PRESETS);
+    const makeBed = starters[0];
+    const feedPet = starters[2];
+    const unassignedHabit = starters[1];
+
+    await store.setKidHabits(riley.id, [makeBed.id, feedPet.id]);
+    await store.setKidHabits(sam.id, [makeBed.id]);
+
+    const mon = parseLocalDay('2026-06-15');
+    const tue = parseLocalDay('2026-06-16');
+    const wed = parseLocalDay('2026-06-17');
+    const sunPrev = parseLocalDay('2026-06-14');
+    const revBefore = (await store.getRevision())!;
+
+    // Check Make bed for Riley on Monday
+    const checkedMon = await store.setHabitCheck({
+      kidId: riley.id,
+      habitId: makeBed.id,
+      date: mon,
+      checked: true,
+      checkedBy: riley.id,
+      checkedAt: '2026-06-15T15:00:00.000Z'
+    });
+    const expectedId = makeHabitCheckId(riley.id, makeBed.id, mon);
+    expect(checkedMon).toEqual({
+      id: expectedId,
+      kidId: riley.id,
+      habitId: makeBed.id,
+      date: mon,
+      checked: true,
+      changed: true,
+      record: {
+        id: expectedId,
+        kidId: riley.id,
+        habitId: makeBed.id,
+        date: mon,
+        checkedAt: '2026-06-15T15:00:00.000Z',
+        checkedBy: riley.id
+      }
+    });
+    expect(await store.getRevision()).toBe(revBefore + 1);
+    expect((await db.collection(COLLECTIONS.habitChecks).doc(expectedId).get()).exists).toBe(true);
+
+    // Re-checking is idempotent and does not bump rev
+    const rechecked = await store.setHabitCheck({
+      kidId: riley.id,
+      habitId: makeBed.id,
+      date: mon,
+      checked: true,
+      checkedBy: riley.id,
+      checkedAt: '2026-06-15T15:05:00.000Z'
+    });
+    expect(rechecked.changed).toBe(false);
+    expect(rechecked.checked).toBe(true);
+    expect(await store.getRevision()).toBe(revBefore + 1);
+
+    // Check additional days & sibling for range queries
+    await store.setHabitCheck({
+      kidId: riley.id,
+      habitId: feedPet.id,
+      date: tue,
+      checked: true,
+      checkedBy: parent.id,
+      checkedAt: '2026-06-16T18:00:00.000Z'
+    });
+    await store.setHabitCheck({
+      kidId: riley.id,
+      habitId: makeBed.id,
+      date: sunPrev,
+      checked: true,
+      checkedBy: riley.id,
+      checkedAt: '2026-06-14T18:00:00.000Z'
+    });
+    await store.setHabitCheck({
+      kidId: sam.id,
+      habitId: makeBed.id,
+      date: mon,
+      checked: true,
+      checkedBy: sam.id,
+      checkedAt: '2026-06-15T16:00:00.000Z'
+    });
+
+    // Kid-scoped range query excludes previous Sunday and Sam's checks
+    const rileyRange = await store.listHabitChecksForKidInRange(riley.id, mon, wed);
+    expect(rileyRange.map((c) => c.id)).toEqual([
+      makeHabitCheckId(riley.id, makeBed.id, mon),
+      makeHabitCheckId(riley.id, feedPet.id, tue)
+    ]);
+
+    // Family-wide range query includes both Riley and Sam in Mon..Wed
+    const familyRange = await store.listHabitChecksInRange(mon, wed);
+    expect(familyRange.map((c) => c.id).sort()).toEqual(
+      [
+        makeHabitCheckId(riley.id, makeBed.id, mon),
+        makeHabitCheckId(riley.id, feedPet.id, tue),
+        makeHabitCheckId(sam.id, makeBed.id, mon)
+      ].sort()
+    );
+
+    // Unchecking deletes deterministic doc and bumps rev
+    const revBeforeUncheck = (await store.getRevision())!;
+    const unchecked = await store.setHabitCheck({
+      kidId: riley.id,
+      habitId: makeBed.id,
+      date: mon,
+      checked: false,
+      checkedBy: riley.id,
+      checkedAt: '2026-06-15T16:30:00.000Z'
+    });
+    expect(unchecked).toEqual({
+      id: expectedId,
+      kidId: riley.id,
+      habitId: makeBed.id,
+      date: mon,
+      checked: false,
+      changed: true,
+      record: null
+    });
+    expect(await store.getRevision()).toBe(revBeforeUncheck + 1);
+    expect((await db.collection(COLLECTIONS.habitChecks).doc(expectedId).get()).exists).toBe(false);
+
+    // Unchecking already-unchecked doc is idempotent
+    const uncheckAgain = await store.setHabitCheck({
+      kidId: riley.id,
+      habitId: makeBed.id,
+      date: mon,
+      checked: false,
+      checkedBy: riley.id,
+      checkedAt: '2026-06-15T16:35:00.000Z'
+    });
+    expect(uncheckAgain.changed).toBe(false);
+    expect(await store.getRevision()).toBe(revBeforeUncheck + 1);
+
+    // Validation: unassigned habit, archived habit, unknown habit, non-kid, archived kid
+    await expect(
+      store.setHabitCheck({
+        kidId: riley.id,
+        habitId: unassignedHabit.id,
+        date: mon,
+        checked: true,
+        checkedBy: riley.id,
+        checkedAt: '2026-06-15T17:00:00.000Z'
+      })
+    ).rejects.toMatchObject({ name: 'StoreError', code: 'habit_not_assigned' });
+
+    await expect(
+      store.setHabitCheck({
+        kidId: riley.id,
+        habitId: 'missing-habit',
+        date: mon,
+        checked: true,
+        checkedBy: riley.id,
+        checkedAt: '2026-06-15T17:00:00.000Z'
+      })
+    ).rejects.toMatchObject({ name: 'StoreError', code: 'habit_not_found' });
+
+    await expect(
+      store.setHabitCheck({
+        kidId: parent.id,
+        habitId: makeBed.id,
+        date: mon,
+        checked: true,
+        checkedBy: parent.id,
+        checkedAt: '2026-06-15T17:00:00.000Z'
+      })
+    ).rejects.toMatchObject({ name: 'StoreError', code: 'member_not_kid' });
+
+    await store.archiveHabit(feedPet.id, '2026-06-16T20:00:00.000Z');
+    await expect(
+      store.setHabitCheck({
+        kidId: riley.id,
+        habitId: feedPet.id,
+        date: tue,
+        checked: true,
+        checkedBy: riley.id,
+        checkedAt: '2026-06-16T20:05:00.000Z'
+      })
+    ).rejects.toMatchObject({ name: 'StoreError', code: 'habit_archived' });
+
+    await store.archiveKid(sam.id, '2026-06-16T20:10:00.000Z');
+    await expect(
+      store.setHabitCheck({
+        kidId: sam.id,
+        habitId: makeBed.id,
+        date: mon,
+        checked: false,
+        checkedBy: parent.id,
+        checkedAt: '2026-06-16T20:15:00.000Z'
+      })
+    ).rejects.toMatchObject({ name: 'StoreError', code: 'member_archived' });
+
+    // Zero ledger entries
     expect(await store.listLedgerEntries()).toEqual([]);
   });
 });

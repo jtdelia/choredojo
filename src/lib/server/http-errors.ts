@@ -21,6 +21,7 @@ const STORE_ERROR_CODES: Record<StoreErrorCode, true> = {
   chore_not_assigned: true,
   habit_not_found: true,
   habit_archived: true,
+  habit_not_assigned: true,
   habit_limit_exceeded: true,
   completion_not_found: true,
   completion_already_exists: true,

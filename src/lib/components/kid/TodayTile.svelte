@@ -26,7 +26,7 @@
 >
   <div
     role="progressbar"
-    aria-label="Today's chore progress"
+    aria-label="Today's progress"
     aria-valuemin={0}
     aria-valuemax={Math.max(1, todayTile.dueCount)}
     aria-valuenow={Math.min(todayTile.doneCount, Math.max(1, todayTile.dueCount))}

@@ -1,5 +1,18 @@
-import { MAX_HABITS_PER_KID, type StarterHabitPreset } from '$lib/server/domain';
-import { parseHabitRecord, parseMemberRecord, serializeHabitRecord } from './codecs';
+import {
+  compareLocalDays,
+  makeHabitCheckId,
+  MAX_HABITS_PER_KID,
+  parseLocalDay,
+  type LocalDay,
+  type StarterHabitPreset
+} from '$lib/server/domain';
+import {
+  parseHabitCheckRecord,
+  parseHabitRecord,
+  parseMemberRecord,
+  serializeHabitCheckRecord,
+  serializeHabitRecord
+} from './codecs';
 import {
   bumpFamilyRevision,
   readOptionalDoc,
@@ -14,8 +27,11 @@ import {
   StoreError,
   type CreateHabitInput,
   type FamilyStore,
+  type HabitCheckRecord,
   type HabitRecord,
-  type MemberRecord
+  type MemberRecord,
+  type SetHabitCheckInput,
+  type SetHabitCheckResult
 } from './types';
 
 export type HabitStoreMethods = Pick<
@@ -26,6 +42,9 @@ export type HabitStoreMethods = Pick<
   | 'archiveHabit'
   | 'ensureStarterHabits'
   | 'setKidHabits'
+  | 'setHabitCheck'
+  | 'listHabitChecksForKidInRange'
+  | 'listHabitChecksInRange'
 >;
 
 function normalizeHabitIdList(habitIds: readonly string[]): string[] {
@@ -206,6 +225,157 @@ export function createHabitStore(ctx: StoreContext): HabitStoreMethods {
         bumpFamilyRevision(tx, famRef, family);
         return updated;
       });
+    },
+
+    async setHabitCheck(input: SetHabitCheckInput): Promise<SetHabitCheckResult> {
+      const validDate = parseLocalDay(input.date);
+      const checkId = makeHabitCheckId(input.kidId, input.habitId, validDate);
+
+      return runFamilyTransaction(ctx, async ({ firestore, tx, famRef }) => {
+        const memberRef = firestore.collection(COLLECTIONS.members).doc(input.kidId);
+        const habitRef = firestore.collection(COLLECTIONS.habits).doc(input.habitId);
+        const checkRef = firestore.collection(COLLECTIONS.habitChecks).doc(checkId);
+
+        const [famSnap, memberSnap, habitSnap, checkSnap] = await Promise.all([
+          tx.get(famRef),
+          tx.get(memberRef),
+          tx.get(habitRef),
+          tx.get(checkRef)
+        ]);
+
+        const family = requireFamilyFromSnapshot(famSnap);
+        const member = requireDocFromSnapshot(
+          memberSnap,
+          parseMemberRecord,
+          'member_not_found',
+          `Member "${input.kidId}" does not exist.`
+        );
+        if (member.role !== 'kid') {
+          throw new StoreError('member_not_kid', `Member "${input.kidId}" is not a kid.`);
+        }
+        if (member.archivedAt !== undefined) {
+          throw new StoreError('member_archived', `Kid "${input.kidId}" is archived.`);
+        }
+
+        const habit = requireDocFromSnapshot(
+          habitSnap,
+          parseHabitRecord,
+          'habit_not_found',
+          `Habit "${input.habitId}" does not exist.`
+        );
+        if (habit.archivedAt !== undefined) {
+          throw new StoreError('habit_archived', `Habit "${input.habitId}" is archived.`);
+        }
+        if (!member.habitIds.includes(habit.id)) {
+          throw new StoreError(
+            'habit_not_assigned',
+            `Habit "${input.habitId}" is not assigned to kid "${input.kidId}".`
+          );
+        }
+
+        if (input.checked) {
+          if (checkSnap.exists && checkSnap.data()) {
+            const existingRecord = parseHabitCheckRecord(checkId, checkSnap.data()!);
+            return {
+              id: checkId,
+              kidId: member.id,
+              habitId: habit.id,
+              date: validDate,
+              checked: true,
+              changed: false,
+              record: existingRecord
+            };
+          }
+
+          const record: HabitCheckRecord = {
+            id: checkId,
+            kidId: member.id,
+            habitId: habit.id,
+            date: validDate,
+            checkedAt: input.checkedAt,
+            checkedBy: input.checkedBy
+          };
+          tx.set(checkRef, serializeHabitCheckRecord(record));
+          bumpFamilyRevision(tx, famRef, family);
+          return {
+            id: checkId,
+            kidId: member.id,
+            habitId: habit.id,
+            date: validDate,
+            checked: true,
+            changed: true,
+            record
+          };
+        }
+
+        if (!checkSnap.exists) {
+          return {
+            id: checkId,
+            kidId: member.id,
+            habitId: habit.id,
+            date: validDate,
+            checked: false,
+            changed: false,
+            record: null
+          };
+        }
+
+        tx.delete(checkRef);
+        bumpFamilyRevision(tx, famRef, family);
+        return {
+          id: checkId,
+          kidId: member.id,
+          habitId: habit.id,
+          date: validDate,
+          checked: false,
+          changed: true,
+          record: null
+        };
+      });
+    },
+
+    async listHabitChecksInRange(
+      startDate: LocalDay,
+      endDate: LocalDay
+    ): Promise<HabitCheckRecord[]> {
+      const validStart = parseLocalDay(startDate);
+      const validEnd = parseLocalDay(endDate);
+      if (compareLocalDays(validStart, validEnd) > 0) {
+        return [];
+      }
+
+      const collection = ctx.resolveDb().collection(COLLECTIONS.habitChecks);
+      const snap =
+        validStart === validEnd
+          ? await collection.where('date', '==', validStart).get()
+          : await collection.where('date', '>=', validStart).where('date', '<=', validEnd).get();
+
+      return snap.docs
+        .map((doc) => parseHabitCheckRecord(doc.id, doc.data()))
+        .sort((a, b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id));
+    },
+
+    async listHabitChecksForKidInRange(
+      kidId: string,
+      startDate: LocalDay,
+      endDate: LocalDay
+    ): Promise<HabitCheckRecord[]> {
+      const validStart = parseLocalDay(startDate);
+      const validEnd = parseLocalDay(endDate);
+      if (compareLocalDays(validStart, validEnd) > 0) {
+        return [];
+      }
+
+      const collection = ctx.resolveDb().collection(COLLECTIONS.habitChecks);
+      const snap =
+        validStart === validEnd
+          ? await collection.where('date', '==', validStart).get()
+          : await collection.where('date', '>=', validStart).where('date', '<=', validEnd).get();
+
+      return snap.docs
+        .map((doc) => parseHabitCheckRecord(doc.id, doc.data()))
+        .filter((record) => record.kidId === kidId)
+        .sort((a, b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id));
     }
   };
 }

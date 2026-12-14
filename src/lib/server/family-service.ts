@@ -45,7 +45,13 @@ import {
   type ParentHabitItemView,
   type ParentHabitsView,
   type ParentHabitsViewOptions,
-  type ParentKidHabitsView
+  type ParentHabitWeekCellView,
+  type ParentHabitWeekDayView,
+  type ParentHabitWeekRowView,
+  type ParentKidHabitsView,
+  type ParentKidHabitWeekGridView,
+  type PastHabitCheckChangedEvent,
+  type ToggleHabitCheckResult
 } from './habits-service';
 import {
   createWalletMethods,
@@ -510,6 +516,7 @@ export interface FamilyServiceDependencies {
   allowlistedParentEmails?: readonly string[];
   pinHashParams?: Partial<Argon2PinParams>;
   deviceLinkRateLimiter?: DeviceLinkRateLimiter;
+  onPastHabitCheckChanged?: (event: PastHabitCheckChangedEvent) => Promise<void>;
 }
 
 export type {
@@ -547,8 +554,14 @@ export type {
   ParentHabitItemView,
   ParentHabitsView,
   ParentHabitsViewOptions,
+  ParentHabitWeekCellView,
+  ParentHabitWeekDayView,
+  ParentHabitWeekRowView,
   ParentKidHabitsView,
+  ParentKidHabitWeekGridView,
+  PastHabitCheckChangedEvent,
   PendingApprovalsCount,
+  ToggleHabitCheckResult,
   UpdateChoreInput,
   KidWalletGoalItemView,
   KidWalletLedgerEntryView,
@@ -1185,7 +1198,9 @@ export function createFamilyService(deps: FamilyServiceDependencies): FamilyServ
     createError: (code, message) => new FamilyServiceError(code, message),
     requireStoreMethod: (method) => requireStoreMethod(deps.store, method),
     requireParentAccess,
-    toMemberView
+    requireActiveKidAccess,
+    toMemberView,
+    onPastHabitCheckChanged: deps.onPastHabitCheckChanged
   });
 
   const wallet = createWalletMethods({

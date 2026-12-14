@@ -11,6 +11,7 @@ const NO_STORE_HEADERS = {
 type KidHomeApiCommand =
   | { action: 'checkChore'; choreId: string }
   | { action: 'undoCompletion'; completionId: string }
+  | { action: 'toggleHabit'; habitId: string; checked: boolean }
   | { action: 'createRequest'; kind: RequestKind; name: string; icon: string; amountCents: number }
   | { action: 'cancelRequest'; requestId: string }
   | { action: 'toggleCelebrations'; enabled: boolean; memberId?: string }
@@ -39,6 +40,13 @@ function parseCommand(
       const completionId =
         typeof record.completionId === 'string' ? record.completionId.trim() : '';
       return { ok: true, command: { action: 'undoCompletion', completionId } };
+    }
+    case 'toggleHabit': {
+      const habitId = typeof record.habitId === 'string' ? record.habitId.trim() : '';
+      if (typeof record.checked !== 'boolean') {
+        return { ok: false, error: 'Habit checked state must be a boolean.' };
+      }
+      return { ok: true, command: { action: 'toggleHabit', habitId, checked: record.checked } };
     }
     case 'createRequest': {
       const kind = record.kind === 'want' || record.kind === 'did' ? record.kind : null;
@@ -119,6 +127,14 @@ export const POST: RequestHandler = async ({ request, locals }) => {
       case 'undoCompletion': {
         const completion = await familyService.undoCompletion(locals.session, command.completionId);
         return json({ ok: true, completion }, { status: 200, headers: NO_STORE_HEADERS });
+      }
+      case 'toggleHabit': {
+        const habitCheck = await familyService.toggleKidHabitCheck(
+          locals.session,
+          command.habitId,
+          command.checked
+        );
+        return json({ ok: true, habitCheck }, { status: 200, headers: NO_STORE_HEADERS });
       }
       case 'createRequest': {
         const created = await familyService.createRequest(locals.session, {

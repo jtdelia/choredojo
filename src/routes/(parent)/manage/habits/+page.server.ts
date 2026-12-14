@@ -5,7 +5,8 @@ import {
 } from '$lib/components/chores/chore-form-helpers';
 import {
   parseHabitCreateFormData,
-  parseKidHabitsFormData
+  parseKidHabitsFormData,
+  parseParentHabitCheckFormData
 } from '$lib/components/habits/habit-form-helpers';
 import { parseLocalDay, type LocalDay } from '$lib/server/domain';
 import {
@@ -16,7 +17,8 @@ import {
 import { familyServiceErrorToHttpStatus, safeErrorCode } from '$lib/server/http-errors';
 import type { Actions, PageServerLoad } from './$types';
 
-type HabitActionName = 'createHabit' | 'archiveHabit' | 'setKidHabits' | 'createChore';
+type HabitActionName =
+  'createHabit' | 'archiveHabit' | 'setKidHabits' | 'toggleHabitCheck' | 'createChore';
 
 function readStringField(formData: FormData, key: string): string {
   const value = formData.get(key);
@@ -180,6 +182,51 @@ export const actions: Actions = {
       };
     } catch (err) {
       return handleActionError('setKidHabits', err, { kidId: parsed.input.kidId });
+    }
+  },
+
+  toggleHabitCheck: async ({ request, locals }) => {
+    const formData = await request.formData();
+    const parsed = parseParentHabitCheckFormData(formData);
+    if (!parsed.ok) {
+      return fail(400, {
+        action: 'toggleHabitCheck' as const,
+        success: false as const,
+        error: parsed.error
+      });
+    }
+
+    let validDate: LocalDay;
+    try {
+      validDate = parseLocalDay(parsed.input.date);
+    } catch {
+      return fail(400, {
+        action: 'toggleHabitCheck' as const,
+        success: false as const,
+        error: 'Date must be a valid calendar date (YYYY-MM-DD).'
+      });
+    }
+
+    const familyService = locals.familyService ?? getFamilyService();
+    try {
+      const result = await familyService.toggleParentHabitCheck(
+        locals.session,
+        parsed.input.kidId,
+        parsed.input.habitId,
+        validDate,
+        parsed.input.checked
+      );
+      return {
+        action: 'toggleHabitCheck' as const,
+        success: true as const,
+        result
+      };
+    } catch (err) {
+      return handleActionError('toggleHabitCheck', err, {
+        kidId: parsed.input.kidId,
+        habitId: parsed.input.habitId,
+        date: parsed.input.date
+      });
     }
   },
 

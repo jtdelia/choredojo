@@ -1,6 +1,12 @@
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import { createGoogleIdTokenVerifier } from './auth';
-import { BOARD_PARENT_IDLE_TIMEOUT_MS, MAX_HABITS_PER_KID, STARTER_HABIT_PRESETS } from './domain';
+import {
+  BOARD_PARENT_IDLE_TIMEOUT_MS,
+  makeHabitCheckId,
+  MAX_HABITS_PER_KID,
+  parseLocalDay,
+  STARTER_HABIT_PRESETS
+} from './domain';
 import { createFamilyService } from './family-service';
 import { COLLECTIONS, createFamilyStore } from './store';
 import { createFakeClock } from './testing/clock';
@@ -49,7 +55,12 @@ async function issueEmulatorGoogleIdToken(params: {
   return data.idToken;
 }
 
-async function setupHabitsFamily(options: { now?: string } = {}) {
+async function setupHabitsFamily(
+  options: {
+    now?: string;
+    onPastHabitCheckChanged?: Parameters<typeof createFamilyService>[0]['onPastHabitCheckChanged'];
+  } = {}
+) {
   const clock = createFakeClock(options.now ?? '2026-06-15T16:00:00.000Z');
   const db = getTestFirestore();
   const store = createFamilyStore(db);
@@ -63,7 +74,8 @@ async function setupHabitsFamily(options: { now?: string } = {}) {
       allowlist
     }),
     allowlistedParentEmails: allowlist,
-    pinHashParams: FAST_TEST_PIN_PARAMS
+    pinHashParams: FAST_TEST_PIN_PARAMS,
+    onPastHabitCheckChanged: options.onPastHabitCheckChanged
   });
 
   const momToken = await issueEmulatorGoogleIdToken({
@@ -320,5 +332,302 @@ describe('Phase 4 Habits — FamilyService Seam 1 (emulator integration)', () =>
     await expect(
       service.createHabit(unlockedBoard, { name: 'Late habit', icon: 'star' })
     ).rejects.toMatchObject({ code: 'forbidden' });
+  });
+
+  it('lets kids check and uncheck today habits with Today ring counts, active kid scoping, and zero ledger writes', async () => {
+    const { db, store, service, parentSession, riley, sam, rileySession, samSession } =
+      await setupHabitsFamily({ now: '2026-06-15T18:00:00.000Z' });
+
+    const view = await service.getParentHabitsView(parentSession);
+    const makeBed = view.pool.find((h) => h.name === 'Make bed')!;
+    const feedPet = view.pool.find((h) => h.name === 'Feed pet')!;
+    const tidyRoom = view.pool.find((h) => h.name === 'Tidy room')!;
+
+    await service.setKidHabits(parentSession, riley.id, [makeBed.id, feedPet.id]);
+    await service.setKidHabits(parentSession, sam.id, [makeBed.id]);
+
+    const chore = await service.createChore(parentSession, {
+      name: 'Brush teeth',
+      icon: 'toothbrush',
+      rewardCents: 50,
+      mode: 'each',
+      kidIds: [riley.id],
+      repeat: 'daily'
+    });
+
+    // Initial Kid Home: 1 chore + 2 habits = 3 due, 0 done
+    const initialHome = await service.getKidHomeView(rileySession);
+    expect(initialHome.today).toBe('2026-06-15');
+    expect(initialHome.todayTile).toMatchObject({ doneCount: 0, dueCount: 3 });
+    expect(initialHome.habits.map((h) => ({ id: h.id, checked: h.checked }))).toEqual([
+      { id: makeBed.id, checked: false },
+      { id: feedPet.id, checked: false }
+    ]);
+
+    // Riley checks Make bed
+    const checkBed = await service.toggleKidHabitCheck(rileySession, makeBed.id, true);
+    expect(checkBed).toMatchObject({
+      id: makeHabitCheckId(riley.id, makeBed.id, parseLocalDay('2026-06-15')),
+      kidId: riley.id,
+      habitId: makeBed.id,
+      date: '2026-06-15',
+      checked: true,
+      changed: true,
+      isPastDay: false,
+      checkedBy: riley.id
+    });
+    expect((await db.collection(COLLECTIONS.habitChecks).doc(checkBed.id).get()).exists).toBe(true);
+
+    // Today ring counts 1 of 3 done; Sam remains 0 of 1 done
+    const afterBedHome = await service.getKidHomeView(rileySession);
+    expect(afterBedHome.todayTile).toMatchObject({ doneCount: 1, dueCount: 3 });
+    expect(afterBedHome.habits.find((h) => h.id === makeBed.id)?.checked).toBe(true);
+    expect(afterBedHome.balanceTile.balanceCents).toBe(0);
+
+    const samHome = await service.getKidHomeView(samSession);
+    expect(samHome.todayTile).toMatchObject({ doneCount: 0, dueCount: 1 });
+    expect(samHome.habits[0].checked).toBe(false);
+
+    // Riley checks the chore and second habit -> 3 of 3 done
+    await service.checkChore(rileySession, chore.id);
+    await service.toggleKidHabitCheck(rileySession, feedPet.id, true);
+    const allDoneHome = await service.getKidHomeView(rileySession);
+    expect(allDoneHome.todayTile).toMatchObject({ doneCount: 3, dueCount: 3 });
+
+    // Riley unchecks Make bed -> doc deleted, 2 of 3 done
+    const uncheckBed = await service.toggleKidHabitCheck(rileySession, makeBed.id, false);
+    expect(uncheckBed).toMatchObject({ checked: false, changed: true });
+    expect((await db.collection(COLLECTIONS.habitChecks).doc(checkBed.id).get()).exists).toBe(
+      false
+    );
+    const afterUncheckHome = await service.getKidHomeView(rileySession);
+    expect(afterUncheckHome.todayTile).toMatchObject({ doneCount: 2, dueCount: 3 });
+    expect(afterUncheckHome.habits.find((h) => h.id === makeBed.id)?.checked).toBe(false);
+
+    // Rejects unassigned habit, archived habit, and non-kid parent session
+    await expect(
+      service.toggleKidHabitCheck(rileySession, tidyRoom.id, true)
+    ).rejects.toMatchObject({ code: 'forbidden' });
+
+    await expect(
+      service.toggleKidHabitCheck(parentSession, makeBed.id, true)
+    ).rejects.toMatchObject({ code: 'forbidden' });
+
+    await service.archiveHabit(parentSession, feedPet.id);
+    await expect(service.toggleKidHabitCheck(rileySession, feedPet.id, true)).rejects.toMatchObject(
+      { code: 'conflict' }
+    );
+
+    // Zero ledger entries across all habit check actions
+    expect(await store.listLedgerEntries()).toEqual([]);
+    expect((await service.reconcileFamilyLedgers()).ok).toBe(true);
+  });
+
+  it('resets Kid Home habit checks cleanly at local midnight while preserving previous day checks', async () => {
+    const { db, clock, service, parentSession, riley, rileySession } = await setupHabitsFamily({
+      // 2026-06-15 23:30 PDT (America/Los_Angeles is UTC-7 in June)
+      now: '2026-06-16T06:30:00.000Z'
+    });
+
+    const view = await service.getParentHabitsView(parentSession);
+    const makeBed = view.pool.find((h) => h.name === 'Make bed')!;
+    const feedPet = view.pool.find((h) => h.name === 'Feed pet')!;
+    await service.setKidHabits(parentSession, riley.id, [makeBed.id, feedPet.id]);
+
+    // Check Make bed at 23:30 local time on 2026-06-15
+    await service.toggleKidHabitCheck(rileySession, makeBed.id, true);
+    const lateNightHome = await service.getKidHomeView(rileySession);
+    expect(lateNightHome.today).toBe('2026-06-15');
+    expect(lateNightHome.todayTile).toMatchObject({ doneCount: 1, dueCount: 2 });
+    expect(lateNightHome.habits.find((h) => h.id === makeBed.id)?.checked).toBe(true);
+
+    // Advance 45 minutes across local midnight -> 2026-06-16 00:15 PDT
+    clock.advanceMs(45 * 60 * 1000);
+    const nextMorningHome = await service.getKidHomeView(rileySession);
+    expect(nextMorningHome.today).toBe('2026-06-16');
+    expect(nextMorningHome.todayTile).toMatchObject({ doneCount: 0, dueCount: 2 });
+    expect(nextMorningHome.habits.every((h) => h.checked === false)).toBe(true);
+
+    // Previous day's deterministic check doc is preserved in Firestore and visible on parent week grid
+    const prevCheckId = makeHabitCheckId(riley.id, makeBed.id, parseLocalDay('2026-06-15'));
+    expect((await db.collection(COLLECTIONS.habitChecks).doc(prevCheckId).get()).exists).toBe(true);
+
+    const weekGrid = await service.getParentHabitWeekGrid(parentSession, riley.id);
+    const makeBedRow = weekGrid.rows.find((row) => row.habitId === makeBed.id)!;
+    expect(makeBedRow.cells.find((c) => c.date === '2026-06-15')?.checked).toBe(true);
+    expect(makeBedRow.cells.find((c) => c.date === '2026-06-16')?.checked).toBe(false);
+  });
+
+  it('provides Monday–Sunday parent week grid and allows parent-only past/today editing while rejecting future, out-of-week, and kid callers', async () => {
+    const pastDayEvents: Array<{ kidId: string; habitId: string; date: string; checked: boolean }> =
+      [];
+    // Wednesday 2026-06-17 11:00 PDT
+    const { store, service, parentSession, parent, riley, rileySession, samSession, clock } =
+      await setupHabitsFamily({
+        now: '2026-06-17T18:00:00.000Z',
+        onPastHabitCheckChanged: async (event) => {
+          pastDayEvents.push({
+            kidId: event.kidId,
+            habitId: event.habitId,
+            date: event.date,
+            checked: event.checked
+          });
+        }
+      });
+
+    const initial = await service.getParentHabitsView(parentSession);
+    expect(initial.today).toBe('2026-06-17');
+    expect(initial.weekStart).toBe('2026-06-15');
+    expect(initial.weekEnd).toBe('2026-06-21');
+    expect(
+      initial.weekDays.map((d) => ({ date: d.date, status: d.status, editable: d.editable }))
+    ).toEqual([
+      { date: '2026-06-15', status: 'past', editable: true },
+      { date: '2026-06-16', status: 'past', editable: true },
+      { date: '2026-06-17', status: 'today', editable: true },
+      { date: '2026-06-18', status: 'future', editable: false },
+      { date: '2026-06-19', status: 'future', editable: false },
+      { date: '2026-06-20', status: 'future', editable: false },
+      { date: '2026-06-21', status: 'future', editable: false }
+    ]);
+
+    const makeBed = initial.pool.find((h) => h.name === 'Make bed')!;
+    const feedPet = initial.pool.find((h) => h.name === 'Feed pet')!;
+    await service.setKidHabits(parentSession, riley.id, [makeBed.id, feedPet.id]);
+
+    // Parent toggles Monday (past) and Wednesday (today)
+    const pastToggle = await service.toggleParentHabitCheck(
+      parentSession,
+      riley.id,
+      makeBed.id,
+      parseLocalDay('2026-06-15'),
+      true
+    );
+    expect(pastToggle).toMatchObject({
+      kidId: riley.id,
+      habitId: makeBed.id,
+      date: '2026-06-15',
+      checked: true,
+      changed: true,
+      isPastDay: true,
+      checkedBy: parent.id
+    });
+
+    const todayToggle = await service.toggleParentHabitCheck(
+      parentSession,
+      riley.id,
+      feedPet.id,
+      parseLocalDay('2026-06-17'),
+      true
+    );
+    expect(todayToggle).toMatchObject({
+      kidId: riley.id,
+      habitId: feedPet.id,
+      date: '2026-06-17',
+      checked: true,
+      changed: true,
+      isPastDay: false,
+      checkedBy: parent.id
+    });
+
+    // Parent view week grid shows Monday checked for Make bed and Wednesday checked for Feed pet
+    const updatedView = await service.getParentHabitsView(parentSession, { kidId: riley.id });
+    const rileyEntry = updatedView.kidHabits.find((k) => k.kid.id === riley.id)!;
+    const bedRow = rileyEntry.weekRows.find((r) => r.habitId === makeBed.id)!;
+    const petRow = rileyEntry.weekRows.find((r) => r.habitId === feedPet.id)!;
+    expect(bedRow.cells.map((c) => c.checked)).toEqual([
+      true,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]);
+    expect(petRow.cells.map((c) => c.checked)).toEqual([
+      false,
+      false,
+      true,
+      false,
+      false,
+      false,
+      false
+    ]);
+
+    // Kid Home on Wednesday sees only Wednesday's check (Feed pet), NOT Monday's Make bed
+    const kidHome = await service.getKidHomeView(rileySession);
+    expect(kidHome.todayTile).toMatchObject({ doneCount: 1, dueCount: 2 });
+    expect(kidHome.habits).toEqual([
+      { id: makeBed.id, name: 'Make bed', icon: makeBed.icon, checked: false },
+      { id: feedPet.id, name: 'Feed pet', icon: feedPet.icon, checked: true }
+    ]);
+
+    // Reject future days in current week & dates outside current Monday–Sunday week
+    for (const invalidDate of ['2026-06-18', '2026-06-21', '2026-06-14', '2026-06-22']) {
+      await expect(
+        service.toggleParentHabitCheck(
+          parentSession,
+          riley.id,
+          makeBed.id,
+          parseLocalDay(invalidDate),
+          true
+        )
+      ).rejects.toMatchObject({ code: 'validation_error' });
+    }
+
+    // Kid sessions strictly rejected from parent week grid & past-day edits
+    for (const kidSession of [rileySession, samSession]) {
+      await expect(service.getParentHabitWeekGrid(kidSession, riley.id)).rejects.toMatchObject({
+        code: 'forbidden'
+      });
+      await expect(
+        service.toggleParentHabitCheck(
+          kidSession,
+          riley.id,
+          makeBed.id,
+          parseLocalDay('2026-06-15'),
+          false
+        )
+      ).rejects.toMatchObject({ code: 'forbidden' });
+    }
+
+    // Board session: unlocked parent can uncheck Monday; after idle timeout -> forbidden
+    const board = await service.markDeviceAsFamilyBoard(parentSession);
+    const unlockedBoard = await service.switchProfile(board.session, parent.id, '1234');
+    const uncheckedMonday = await service.toggleParentHabitCheck(
+      unlockedBoard,
+      riley.id,
+      makeBed.id,
+      parseLocalDay('2026-06-15'),
+      false
+    );
+    expect(uncheckedMonday).toMatchObject({ checked: false, changed: true, isPastDay: true });
+
+    // No-op repeat of uncheck does NOT fire past-day recalculation hook
+    await service.toggleParentHabitCheck(
+      unlockedBoard,
+      riley.id,
+      makeBed.id,
+      parseLocalDay('2026-06-15'),
+      false
+    );
+    expect(pastDayEvents).toEqual([
+      { kidId: riley.id, habitId: makeBed.id, date: '2026-06-15', checked: true },
+      { kidId: riley.id, habitId: makeBed.id, date: '2026-06-15', checked: false }
+    ]);
+
+    clock.advanceMs(BOARD_PARENT_IDLE_TIMEOUT_MS + 1000);
+    await expect(
+      service.toggleParentHabitCheck(
+        unlockedBoard,
+        riley.id,
+        makeBed.id,
+        parseLocalDay('2026-06-15'),
+        true
+      )
+    ).rejects.toMatchObject({ code: 'forbidden' });
+
+    // Zero ledger entries
+    expect(await store.listLedgerEntries()).toEqual([]);
   });
 });

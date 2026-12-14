@@ -38,6 +38,16 @@ import {
   type UpdateChoreInput
 } from './core-loop-service';
 import {
+  createHabitsMethods,
+  type ChorePrefillHabitView,
+  type CreateFamilyHabitInput,
+  type HabitsServiceMethods,
+  type ParentHabitItemView,
+  type ParentHabitsView,
+  type ParentHabitsViewOptions,
+  type ParentKidHabitsView
+} from './habits-service';
+import {
   createWalletMethods,
   type KidWalletGoalItemView,
   type KidWalletLedgerEntryView,
@@ -513,8 +523,10 @@ export type {
   ApproveCompletionTarget,
   ApproveDidRequestServiceResult,
   ChoreFormInput,
+  ChorePrefillHabitView,
   ChorePrefillRequestView,
   CompletionVersionExpectation,
+  CreateFamilyHabitInput,
   CreateKidRequestInput,
   KidHomeBalanceTileView,
   KidHomeBeltTileView,
@@ -532,6 +544,10 @@ export type {
   ParentChorePendingChangeView,
   ParentChoresView,
   ParentChoresViewOptions,
+  ParentHabitItemView,
+  ParentHabitsView,
+  ParentHabitsViewOptions,
+  ParentKidHabitsView,
   PendingApprovalsCount,
   UpdateChoreInput,
   KidWalletGoalItemView,
@@ -542,7 +558,8 @@ export type {
   WalletServiceMethods
 };
 
-export interface FamilyService extends CoreLoopServiceMethods, WalletServiceMethods {
+export interface FamilyService
+  extends CoreLoopServiceMethods, HabitsServiceMethods, WalletServiceMethods {
   getFamilyStatus(): Promise<FamilyStatus>;
   getRevision(): Promise<FamilyRevision>;
   addLocalDays(day: LocalDay, deltaDays: number): LocalDay;
@@ -1162,6 +1179,15 @@ export function createFamilyService(deps: FamilyServiceDependencies): FamilyServ
     toMemberView
   });
 
+  const habits = createHabitsMethods({
+    store: deps.store,
+    clock: deps.clock,
+    createError: (code, message) => new FamilyServiceError(code, message),
+    requireStoreMethod: (method) => requireStoreMethod(deps.store, method),
+    requireParentAccess,
+    toMemberView
+  });
+
   const wallet = createWalletMethods({
     store: deps.store,
     clock: deps.clock,
@@ -1173,6 +1199,7 @@ export function createFamilyService(deps: FamilyServiceDependencies): FamilyServ
 
   return {
     ...coreLoop,
+    ...habits,
     ...wallet,
     async getFamilyStatus(): Promise<FamilyStatus> {
       const family = await deps.store.getFamily();

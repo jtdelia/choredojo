@@ -12,6 +12,7 @@ import { createHabitStore } from './habit-store';
 import { createLedgerStore } from './ledger-store';
 import { createMemberStore } from './member-store';
 import { createMoneyAdminStore } from './money-admin-store';
+import { createProgressionStore } from './progression-store';
 import { createRequestStore } from './request-store';
 import { createRolloverStore } from './rollover-store';
 import type { FamilyStore } from './types';
@@ -19,6 +20,8 @@ import type { FamilyStore } from './types';
 export { COLLECTIONS, FAMILY_DOC_PATH, StoreError } from './types';
 export type {
   AdvanceLastRolledOverDateResult,
+  ApplyKidProgressionInput,
+  ApplyKidProgressionResult,
   ApplyManualAdjustmentInput,
   ApplyManualAdjustmentResult,
   ArchiveGoalStoreInput,
@@ -29,6 +32,8 @@ export type {
   ApproveCompletionResult,
   ApproveDidRequestInput,
   ApproveDidRequestResult,
+  BadgeCelebrationInput,
+  BeltCelebrationInput,
   CancelRequestInput,
   CashoutRecord,
   CelebrationKind,
@@ -130,6 +135,7 @@ export function createFamilyStore(db?: Firestore): FamilyStore {
     ...createCashoutStore(ctx),
     ...createMoneyAdminStore(ctx),
     ...createRolloverStore(ctx),
+    ...createProgressionStore(ctx),
     ...createAuthStore(ctx),
     ...createExportStore(ctx)
   };

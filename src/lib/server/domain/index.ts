@@ -203,6 +203,23 @@ export {
   type Weekday
 } from './presets';
 export {
+  computeBeltProgressInfo,
+  computeKidProgression,
+  computeWeeklyProgressSummary,
+  isEarningLedgerEntry,
+  makeBeltCelebrationId,
+  recomputeDayRecordAfterHabitToggle,
+  type BeltProgressInfo,
+  type ComputeKidProgressionInput,
+  type ComputeWeeklyProgressSummaryInput,
+  type EarningLedgerEntryInput,
+  type HabitToggleDayUpdateInput,
+  type KidProgressionResult,
+  type WeeklyEarningsDayBucket,
+  type WeeklyLedgerEntryInput,
+  type WeeklyProgressSummary
+} from './progression';
+export {
   computeKidDayRecord,
   computeMissedOneTimePenalties,
   computePaydayAllowances,

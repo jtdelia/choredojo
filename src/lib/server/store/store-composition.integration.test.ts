@@ -24,6 +24,7 @@ import { createHabitStore } from './habit-store';
 import { createLedgerStore } from './ledger-store';
 import { createMemberStore } from './member-store';
 import { createMoneyAdminStore } from './money-admin-store';
+import { createProgressionStore } from './progression-store';
 import { createRequestStore } from './request-store';
 import { createRolloverStore } from './rollover-store';
 import { COLLECTIONS, type FamilyStore, type GoalRecord } from './types';
@@ -119,6 +120,7 @@ describe('modular Firestore store composition (emulator integration)', () => {
       ...createCashoutStore(ctx),
       ...createMoneyAdminStore(ctx),
       ...createRolloverStore(ctx),
+      ...createProgressionStore(ctx),
       ...createAuthStore(ctx),
       ...createExportStore(ctx)
     };

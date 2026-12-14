@@ -886,6 +886,39 @@ export interface AdvanceLastRolledOverDateResult {
   advanced: boolean;
 }
 
+export interface BeltCelebrationInput {
+  id: string;
+  belt: BeltId;
+  beltName: string;
+  previousBelt: BeltId;
+  perfectDays: number;
+  createdAt: string;
+}
+
+export interface BadgeCelebrationInput {
+  id: string;
+  payload: Record<string, unknown>;
+  createdAt: string;
+}
+
+export interface ApplyKidProgressionInput {
+  kidId: string;
+  perfectDays: number;
+  streak: MemberStreak;
+  belt: BeltId;
+  beltCelebration?: BeltCelebrationInput;
+  newBadges?: Record<string, string>;
+  badgeCelebrations?: readonly BadgeCelebrationInput[];
+}
+
+export interface ApplyKidProgressionResult {
+  member: MemberRecord;
+  changed: boolean;
+  beltCelebrationCreated: boolean;
+  beltCelebration: CelebrationRecord | null;
+  badgeCelebrationsCreated: CelebrationRecord[];
+}
+
 export interface FamilyStore {
   // Family & live-update revision
   getFamily(): Promise<FamilyRecord | null>;
@@ -1020,6 +1053,9 @@ export interface FamilyStore {
   ): Promise<ChargeMissedPenaltyResult>;
   payAllowanceIdempotent(input: PayAllowanceInput): Promise<PayAllowanceResult>;
   advanceLastRolledOverDate(date: LocalDay): Promise<AdvanceLastRolledOverDateResult>;
+
+  // Progression (Perfect days, Streaks, Belts, Badges)
+  applyKidProgressionUpdate(input: ApplyKidProgressionInput): Promise<ApplyKidProgressionResult>;
 
   // JSON export
   exportAllFamilyData(): Promise<FamilyDataExport>;

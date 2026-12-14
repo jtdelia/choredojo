@@ -86,6 +86,14 @@ import {
   type VaultActionCommandInput
 } from './money-admin-service';
 import {
+  createProgressionController,
+  type KidProgressBadgeView,
+  type KidProgressBeltLadderStepView,
+  type KidProgressionUpdatedEvent,
+  type KidProgressView,
+  type ProgressionServiceMethods
+} from './progression-service';
+import {
   createRolloverMethods,
   type RolloverDayResult,
   type RolloverLogger,
@@ -562,6 +570,7 @@ export interface FamilyServiceDependencies {
   deviceLinkRateLimiter?: DeviceLinkRateLimiter;
   onPastHabitCheckChanged?: (event: PastHabitCheckChangedEvent) => Promise<void>;
   onProgressionDay?: RolloverProgressionHook;
+  onKidProgressionUpdated?: (event: KidProgressionUpdatedEvent) => Promise<void>;
   logger?: RolloverLogger;
 }
 
@@ -636,6 +645,11 @@ export type {
   MoneyAdminServiceMethods,
   PayoutVaultServiceResult,
   ReleaseVaultServiceResult,
+  KidProgressBadgeView,
+  KidProgressBeltLadderStepView,
+  KidProgressionUpdatedEvent,
+  KidProgressView,
+  ProgressionServiceMethods,
   RolloverDayResult,
   RolloverLogger,
   RolloverProgressionHook,
@@ -654,7 +668,8 @@ export interface FamilyService
     GoalsServiceMethods,
     CashoutServiceMethods,
     MoneyAdminServiceMethods,
-    RolloverServiceMethods {
+    RolloverServiceMethods,
+    ProgressionServiceMethods {
   getFamilyStatus(): Promise<FamilyStatus>;
   getFamilyStatusWithCatchUp(): Promise<FamilyStatus>;
   getRevision(): Promise<FamilyRevision>;
@@ -1263,6 +1278,16 @@ export function createFamilyService(deps: FamilyServiceDependencies): FamilyServ
     };
   }
 
+  const progression = createProgressionController({
+    store: deps.store,
+    clock: deps.clock,
+    createError: (code, message) => new FamilyServiceError(code, message),
+    requireStoreMethod: (method) => requireStoreMethod(deps.store, method),
+    requireActiveKidAccess,
+    tryParentAccess,
+    onKidProgressionUpdated: deps.onKidProgressionUpdated
+  });
+
   const coreLoop = createCoreLoopMethods({
     store: deps.store,
     clock: deps.clock,
@@ -1272,7 +1297,10 @@ export function createFamilyService(deps: FamilyServiceDependencies): FamilyServ
     requireParentAccess,
     requireActiveKidAccess,
     tryParentAccess,
-    toMemberView
+    toMemberView,
+    onPastDayCompletionSentBack: async (event) => {
+      await progression.recalculateKidProgression(event.kidId, event.now);
+    }
   });
 
   const habits = createHabitsMethods({
@@ -1283,7 +1311,12 @@ export function createFamilyService(deps: FamilyServiceDependencies): FamilyServ
     requireParentAccess,
     requireActiveKidAccess,
     toMemberView,
-    onPastHabitCheckChanged: deps.onPastHabitCheckChanged
+    onPastHabitCheckChanged: async (event) => {
+      await progression.handlePastHabitCheckChanged(event);
+      if (deps.onPastHabitCheckChanged) {
+        await deps.onPastHabitCheckChanged(event);
+      }
+    }
   });
 
   const wallet = createWalletMethods({
@@ -1331,7 +1364,12 @@ export function createFamilyService(deps: FamilyServiceDependencies): FamilyServ
     fallbackTimezone,
     requireStoreMethod: (method) => requireStoreMethod(deps.store, method),
     reconcileFamilyLedgers: coreLoop.reconcileFamilyLedgers,
-    onProgressionDay: deps.onProgressionDay,
+    onProgressionDay: async (hookCtx) => {
+      await progression.handleRolloverProgressionDay(hookCtx);
+      if (deps.onProgressionDay) {
+        await deps.onProgressionDay(hookCtx);
+      }
+    },
     logger: deps.logger
   });
 
@@ -1343,6 +1381,7 @@ export function createFamilyService(deps: FamilyServiceDependencies): FamilyServ
     ...cashout,
     ...moneyAdmin,
     ...rollover,
+    ...progression.serviceMethods,
     async getFamilyStatus(): Promise<FamilyStatus> {
       const family = await deps.store.getFamily();
       const now = deps.clock.now();
@@ -2222,7 +2261,12 @@ export function createFamilyService(deps: FamilyServiceDependencies): FamilyServ
 
       const validLadder = validateBeltLadderOrThrow(ladder);
       const updateFamilySettings = requireStoreMethod(deps.store, 'updateFamilySettings');
-      return updateFamilySettings({ beltLadder: validLadder });
+      const updatedFamily = await updateFamilySettings({ beltLadder: validLadder });
+      const promoted = await progression.evaluateBeltsForFamily(updatedFamily, now);
+      if (promoted) {
+        return (await deps.store.getFamily()) ?? updatedFamily;
+      }
+      return updatedFamily;
     },
 
     async exportFamilyData(

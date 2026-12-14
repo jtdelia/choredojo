@@ -3,6 +3,7 @@ import {
   type ActiveKidAccessContext,
   type ParentAccessContext
 } from './core-loop-service';
+import { safeErrorCode } from './http-errors';
 import {
   ADJUSTMENT_NOTE_MAX_LENGTH,
   validateGoalName,
@@ -393,7 +394,14 @@ export function createGoalsMethods(ctx: GoalsRuntimeContext): GoalsServiceMethod
       }
 
       if (ctx.onKidGoalBalanceChanged) {
-        await ctx.onKidGoalBalanceChanged({ kid: result.member, kidId: kid.id, now });
+        try {
+          await ctx.onKidGoalBalanceChanged({ kid: result.member, kidId: kid.id, now });
+        } catch (error) {
+          console.error('Post-commit goal deposit badge evaluation failed', {
+            kidId: kid.id,
+            code: safeErrorCode(error)
+          });
+        }
       }
 
       return {
@@ -524,7 +532,14 @@ export function createGoalsMethods(ctx: GoalsRuntimeContext): GoalsServiceMethod
       }
 
       if (ctx.onKidGoalBalanceChanged) {
-        await ctx.onKidGoalBalanceChanged({ kidId: result.targetGoal.kidId, now });
+        try {
+          await ctx.onKidGoalBalanceChanged({ kidId: result.targetGoal.kidId, now });
+        } catch (error) {
+          console.error('Post-commit goal transfer badge evaluation failed', {
+            kidId: result.targetGoal.kidId,
+            code: safeErrorCode(error)
+          });
+        }
       }
 
       return result;

@@ -11,7 +11,7 @@ import { getMondaySundayWeek, type WeekDayTemporalStatus } from './habits';
 import type { LedgerEntryKind } from './ledger';
 import { compareLocalDays, parseLocalDay, toLocalDay, type LocalDay } from './local-day';
 import type { Weekday } from './presets';
-import type { DayRecord, DayRecordItem } from './rollover';
+import { recomputeDayRecordTotals, type DayRecord, type DayRecordItem } from './rollover';
 
 export interface BeltProgressInfo {
   belt: BeltId;
@@ -216,7 +216,7 @@ export function computeKidProgression(input: ComputeKidProgressionInput): KidPro
 
 /**
  * Recomputes a frozen DayRecord when a Parent toggles a past Habit day in the week grid.
- * Returns `null` if the toggle produces no change to the record.
+ * Returns `null` if the habit was not present in the frozen DayRecord or if the toggle produces no change.
  */
 export function recomputeDayRecordAfterHabitToggle(
   record: DayRecord,
@@ -240,52 +240,14 @@ export function recomputeDayRecordAfterHabitToggle(
     return item;
   });
 
-  if (!found) {
-    if (!input.checked) {
-      return null;
-    }
-    changed = true;
-    nextItems.push({
-      source: 'habit',
-      id: input.habitId,
-      name: input.habitName,
-      outcome: 'done'
-    });
-  }
-
-  if (!changed) {
+  if (!found || !changed) {
     return null;
-  }
-
-  let due = 0;
-  let done = 0;
-  let missedCents = 0;
-  for (const item of nextItems) {
-    switch (item.outcome) {
-      case 'done':
-        due += 1;
-        done += 1;
-        break;
-      case 'missed':
-        due += 1;
-        if (item.source === 'chore' && item.rewardCents !== undefined) {
-          missedCents += item.rewardCents;
-        }
-        break;
-      case 'taken_by_sibling':
-        break;
-      default:
-        assertNever(item.outcome);
-    }
   }
 
   return {
     ...record,
     items: nextItems,
-    due,
-    done,
-    perfect: due > 0 && done === due,
-    missedCents
+    ...recomputeDayRecordTotals(nextItems)
   };
 }
 

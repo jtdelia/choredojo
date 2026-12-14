@@ -490,6 +490,50 @@ describe('Phase 5 progression (emulator integration)', () => {
     expect(unseenAfterReCheck.filter((c) => c.id === yellowCelId)).toHaveLength(0);
   });
 
+  it('prevents a newly assigned Habit on Wednesday from manufacturing a historical Perfect day on rolled-over Monday', async () => {
+    // Monday 2026-06-15 12:00 PDT: Riley has NO chores and NO habits assigned
+    const monday = parseLocalDay('2026-06-15');
+    const wednesday = parseLocalDay('2026-06-17');
+    const { store, clock, service, parentSession, riley, rileySession } = await seedFamily({
+      initialIso: noonPdtIso(monday)
+    });
+
+    // Advance to Wednesday 2026-06-17 and roll over Mon + Tue (both frozen with due=0, items=[])
+    clock.set(noonPdtIso(wednesday));
+    await service.rolloverToNow();
+
+    const monBefore = await store.getDayRecord(riley.id, monday);
+    expect(monBefore).toMatchObject({ due: 0, done: 0, perfect: false, items: [] });
+
+    // On Wednesday, parent creates and assigns a brand-new Habit to Riley
+    const newHabit = await service.createHabit(parentSession, {
+      name: 'Stretch',
+      icon: 'sparkles'
+    });
+    await service.setKidHabits(parentSession, riley.id, [newHabit.id]);
+
+    // Week grid marks Monday & Tuesday as non-editable for this newly assigned habit, while Wednesday (today) IS editable
+    const weekGrid = await service.getParentHabitWeekGrid(parentSession, riley.id);
+    const stretchRow = weekGrid.rows.find((row) => row.habitId === newHabit.id)!;
+    expect(stretchRow.cells.find((c) => c.date === monday)?.editable).toBe(false);
+    expect(stretchRow.cells.find((c) => c.date === parseLocalDay('2026-06-16'))?.editable).toBe(
+      false
+    );
+    expect(stretchRow.cells.find((c) => c.date === wednesday)?.editable).toBe(true);
+
+    // Attempting to check Monday directly is rejected and does NOT manufacture a Perfect day
+    await expect(
+      service.toggleParentHabitCheck(parentSession, riley.id, newHabit.id, monday, true)
+    ).rejects.toMatchObject({ name: 'FamilyServiceError', code: 'conflict' });
+
+    const monAfter = await store.getDayRecord(riley.id, monday);
+    expect(monAfter).toMatchObject({ due: 0, done: 0, perfect: false, items: [] });
+
+    const progress = await service.getKidProgressView(rileySession);
+    expect(progress.perfectDays).toBe(0);
+    expect(progress.streak).toEqual({ current: 0, best: 0 });
+  });
+
   it('promotes eligible Kids immediately when beltLadder thresholds are lowered without ever demoting when raised', async () => {
     const { db, store, service, parentSession, riley, rileySession } = await seedFamily({
       initialIso: '2026-06-15T19:00:00.000Z'

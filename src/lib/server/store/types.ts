@@ -179,6 +179,7 @@ export interface CompletionRecord {
   mode: ChoreMode;
   status: CompletionStatus;
   rewardCents: number;
+  penaltyCents?: number;
   submittedAt: string;
   decidedAt?: string;
   decidedBy?: string;

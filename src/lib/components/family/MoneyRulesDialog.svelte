@@ -36,13 +36,22 @@
   let vaultMode = $state<'release' | 'payout'>('release');
   let vaultAmount = $state('');
   let vaultNote = $state('');
+  let vaultOperationId = $state('');
 
   // Adjustment tab state
   let adjustmentDirection = $state<'credit' | 'debit'>('credit');
   let adjustmentAmount = $state('');
   let adjustmentNote = $state('');
+  let adjustmentOperationId = $state('');
 
   let initializedForKidId = $state<string | null>(null);
+
+  function generateOperationId(): string {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+      return crypto.randomUUID();
+    }
+    return `op_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+  }
 
   const adjustmentPreview = $derived.by(() => {
     if (!kid) {
@@ -83,9 +92,11 @@
       vaultMode = 'release';
       vaultAmount = kid.vaultCents > 0 ? formatCentsForDollarInput(kid.vaultCents) : '';
       vaultNote = '';
+      vaultOperationId = generateOperationId();
       adjustmentDirection = 'credit';
       adjustmentAmount = '';
       adjustmentNote = '';
+      adjustmentOperationId = generateOperationId();
     }
   });
 
@@ -112,6 +123,8 @@
         }
         if (result.type === 'success') {
           const message = typeof result.data?.message === 'string' ? result.data.message : null;
+          vaultOperationId = generateOperationId();
+          adjustmentOperationId = generateOperationId();
           open = false;
           await update();
           if (message) {
@@ -141,7 +154,7 @@
                 Money &amp; Vault for {kid.name}
               </Dialog.Title>
               <Dialog.Description class="text-sm text-ink-secondary">
-                Configure rules, release or pay out Vault savings, or record an adjustment.
+                Configure rules, release or pay out Vault balance, or record an adjustment.
               </Dialog.Description>
             </div>
           </div>
@@ -430,6 +443,7 @@
               class="mt-4 space-y-4"
             >
               <input type="hidden" name="kidId" value={kid.id} />
+              <input type="hidden" name="operationId" value={vaultOperationId} />
 
               {#if kid.vaultCents === 0}
                 <p class="rounded-xl bg-surface-subtle px-3.5 py-3 text-sm text-ink-secondary">
@@ -454,6 +468,7 @@
                         checked={vaultMode === 'release'}
                         onchange={() => {
                           vaultMode = 'release';
+                          vaultOperationId = generateOperationId();
                           errorMessage = null;
                         }}
                         class="sr-only"
@@ -475,6 +490,7 @@
                         checked={vaultMode === 'payout'}
                         onchange={() => {
                           vaultMode = 'payout';
+                          vaultOperationId = generateOperationId();
                           errorMessage = null;
                         }}
                         class="sr-only"
@@ -501,6 +517,7 @@
                       type="button"
                       onclick={() => {
                         vaultAmount = formatCentsForDollarInput(kid.vaultCents);
+                        vaultOperationId = generateOperationId();
                       }}
                       class="inline-flex min-h-[44px] items-center rounded-lg px-2 text-xs font-semibold text-accent-strong hover:bg-accent-soft focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
                     >
@@ -521,6 +538,9 @@
                       inputmode="decimal"
                       required
                       bind:value={vaultAmount}
+                      oninput={() => {
+                        vaultOperationId = generateOperationId();
+                      }}
                       placeholder={formatCentsForDollarInput(kid.vaultCents)}
                       class="min-h-[44px] w-full rounded-xl border border-border-strong bg-canvas py-2 pr-3.5 pl-7 text-sm font-semibold text-ink tabular-nums placeholder:text-ink-muted focus:border-accent focus:outline-2 focus:outline-offset-0 focus:outline-accent"
                     />
@@ -583,6 +603,7 @@
               class="mt-4 space-y-4"
             >
               <input type="hidden" name="kidId" value={kid.id} />
+              <input type="hidden" name="operationId" value={adjustmentOperationId} />
 
               <fieldset class="space-y-2">
                 <legend class="text-sm font-medium text-ink">Adjustment type</legend>
@@ -601,6 +622,7 @@
                       checked={adjustmentDirection === 'credit'}
                       onchange={() => {
                         adjustmentDirection = 'credit';
+                        adjustmentOperationId = generateOperationId();
                         errorMessage = null;
                       }}
                       class="sr-only"
@@ -622,6 +644,7 @@
                       checked={adjustmentDirection === 'debit'}
                       onchange={() => {
                         adjustmentDirection = 'debit';
+                        adjustmentOperationId = generateOperationId();
                         errorMessage = null;
                       }}
                       class="sr-only"
@@ -649,6 +672,9 @@
                     inputmode="decimal"
                     required
                     bind:value={adjustmentAmount}
+                    oninput={() => {
+                      adjustmentOperationId = generateOperationId();
+                    }}
                     placeholder="2.00"
                     class="min-h-[44px] w-full rounded-xl border border-border-strong bg-canvas py-2 pr-3.5 pl-7 text-sm font-semibold text-ink tabular-nums placeholder:text-ink-muted focus:border-accent focus:outline-2 focus:outline-offset-0 focus:outline-accent"
                   />

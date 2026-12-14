@@ -185,7 +185,9 @@ export function createServiceWorkerHandlers(deps: ServiceWorkerHandlerDeps): Ser
     async handleActivate(): Promise<void> {
       const keys = await deps.caches.keys();
       await Promise.all(
-        keys.filter((key) => key !== cacheName).map((staleKey) => deps.caches.delete(staleKey))
+        keys
+          .filter((key) => key.startsWith(SHELL_CACHE_PREFIX) && key !== cacheName)
+          .map((staleKey) => deps.caches.delete(staleKey))
       );
       if (deps.claimClients) {
         await deps.claimClients();

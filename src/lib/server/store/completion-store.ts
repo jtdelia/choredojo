@@ -198,6 +198,9 @@ export function createCompletionStore(ctx: StoreContext): CompletionStoreMethods
           rewardCents: chore.rewardCents,
           submittedAt: input.submittedAt
         };
+        if (chore.repeat === 'once' && chore.penaltyCents !== undefined && chore.penaltyCents > 0) {
+          completion.penaltyCents = chore.penaltyCents;
+        }
 
         tx.set(completionRef, serializeCompletionRecord(completion));
         bumpFamilyRevision(tx, famRef, family);
@@ -311,23 +314,50 @@ export function createCompletionStore(ctx: StoreContext): CompletionStoreMethods
             memberSnap.exists && memberSnap.data()
               ? parseMemberRecord(memberSnap.id, memberSnap.data()!)
               : null;
+          const frozenDayRecord =
+            dayRecordSnap.exists && dayRecordSnap.data()
+              ? parseDayRecord(dayRecordSnap.id, dayRecordSnap.data()!)
+              : null;
+          const frozenChoreItem =
+            frozenDayRecord?.items.find(
+              (item) => item.source === 'chore' && item.id === existing.choreId
+            ) ?? null;
 
+          // Determine past-day penalty from frozen DayRecord item first, then Completion snapshot,
+          // falling back to mutable Chore settings only for legacy completions without either.
+          let effectivePenaltyCents = 0;
           if (
+            frozenChoreItem !== null &&
+            frozenChoreItem.penaltyCents !== undefined &&
+            frozenChoreItem.penaltyCents > 0
+          ) {
+            effectivePenaltyCents = frozenChoreItem.penaltyCents;
+          } else if (existing.penaltyCents !== undefined && existing.penaltyCents > 0) {
+            effectivePenaltyCents = existing.penaltyCents;
+          } else if (
+            frozenChoreItem === null &&
             chore !== null &&
             chore.repeat === 'once' &&
             chore.penaltyCents !== undefined &&
-            chore.penaltyCents > 0 &&
+            chore.penaltyCents > 0
+          ) {
+            effectivePenaltyCents = chore.penaltyCents;
+          }
+
+          if (
+            effectivePenaltyCents > 0 &&
             member !== null &&
             member.role === 'kid' &&
             member.archivedAt === undefined &&
             !penaltySnap.exists
           ) {
             const chargedCents = computePenaltyChargeCents({
-              penaltyCents: chore.penaltyCents,
+              penaltyCents: effectivePenaltyCents,
               spendableCents: member.spendableCents,
               allowNegative: member.allowNegative
             });
             if (chargedCents > 0) {
+              const choreName = frozenChoreItem?.name ?? chore?.name ?? 'Chore';
               penaltyLedgerRef = ledgerRef;
               penaltyLedgerEntry = {
                 id: penaltyId,
@@ -335,8 +365,8 @@ export function createCompletionStore(ctx: StoreContext): CompletionStoreMethods
                 place: 'spendable',
                 amountCents: -chargedCents,
                 kind: 'penalty',
-                refId: chore.id,
-                note: `Missed: ${chore.name}`,
+                refId: existing.choreId,
+                note: `Missed: ${choreName}`,
                 by: input.decidedBy,
                 at: input.decidedAt
               };
@@ -345,10 +375,9 @@ export function createCompletionStore(ctx: StoreContext): CompletionStoreMethods
             }
           }
 
-          if (dayRecordSnap.exists && dayRecordSnap.data()) {
-            const frozen = parseDayRecord(dayRecordSnap.id, dayRecordSnap.data()!);
+          if (frozenDayRecord !== null) {
             const recomputed = recomputeDayRecordAfterChoreMissed(
-              frozen,
+              frozenDayRecord,
               existing.choreId,
               existing.rewardCents
             );
@@ -371,6 +400,9 @@ export function createCompletionStore(ctx: StoreContext): CompletionStoreMethods
           decidedAt: input.decidedAt,
           decidedBy: input.decidedBy
         };
+        if (existing.penaltyCents !== undefined && existing.penaltyCents > 0) {
+          updated.penaltyCents = existing.penaltyCents;
+        }
         const trimmedReason = input.reason?.trim();
         if (trimmedReason && trimmedReason.length > 0) {
           updated.reason = trimmedReason;
@@ -480,6 +512,9 @@ export function createCompletionStore(ctx: StoreContext): CompletionStoreMethods
             decidedAt: input.decidedAt,
             decidedBy: input.decidedBy
           };
+          if (existing.penaltyCents !== undefined && existing.penaltyCents > 0) {
+            updatedCompletion.penaltyCents = existing.penaltyCents;
+          }
 
           const ledgerId = makeCompletionLedgerId(existing.id);
           const ledgerRef = firestore.collection(COLLECTIONS.ledger).doc(ledgerId);

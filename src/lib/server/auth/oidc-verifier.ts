@@ -1,6 +1,5 @@
 import { createPublicKey, verify, type JsonWebKey, type KeyObject } from 'node:crypto';
 import { normalizeEmail } from '$lib/server/domain';
-import { isSecureRequest } from './route-guard';
 
 export const GOOGLE_OIDC_CERTS_URL = 'https://www.googleapis.com/oauth2/v3/certs';
 const VALID_GOOGLE_ISSUERS = new Set(['https://accounts.google.com', 'accounts.google.com']);
@@ -105,10 +104,7 @@ export function resolveExpectedTickAudiences(input: ResolveExpectedTickAudiences
     return [configured];
   }
 
-  const scheme = isSecureRequest(input.url, input.headers) ? 'https:' : input.url.protocol;
-  const forwardedHost = input.headers.get('x-forwarded-host')?.split(',')[0]?.trim();
-  const host = forwardedHost || input.headers.get('host')?.trim() || input.url.host;
-  const origin = host ? `${scheme}//${host}` : input.url.origin;
+  const origin = input.url.origin;
   const fullPath = `${origin}${input.url.pathname}`;
 
   return origin === fullPath ? [origin] : [origin, fullPath];

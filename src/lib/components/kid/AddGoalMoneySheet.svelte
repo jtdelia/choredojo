@@ -19,6 +19,7 @@
   let depositId = $state('');
   let submitting = $state(false);
   let errorMessage = $state<string | null>(null);
+  let initializedForGoalId = $state<string | null>(null);
 
   function generateDepositId(): string {
     if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -44,7 +45,12 @@
   });
 
   $effect(() => {
-    if (open && goal) {
+    if (!open || !goal) {
+      initializedForGoalId = null;
+      return;
+    }
+    if (initializedForGoalId !== goal.id) {
+      initializedForGoalId = goal.id;
       const initialCents = Math.max(0, Math.min(availableCents, goal.remainingCents));
       amount = initialCents > 0 ? (initialCents / 100).toFixed(2) : '';
       depositId = generateDepositId();
@@ -106,6 +112,7 @@
       return;
     }
 
+    depositId = generateDepositId();
     open = false;
     await onDeposited();
   }

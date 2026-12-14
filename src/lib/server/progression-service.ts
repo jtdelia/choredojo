@@ -27,6 +27,7 @@ import {
 } from './core-loop-service';
 import type { FamilyServiceErrorCode, FamilyServiceStore, SessionContext } from './family-service';
 import type { PastHabitCheckChangedEvent } from './habits-service';
+import { safeErrorCode } from './http-errors';
 import type { RolloverProgressionHookContext } from './rollover-service';
 import type {
   ApplyKidProgressionResult,
@@ -198,13 +199,20 @@ export function createProgressionController(ctx: ProgressionRuntimeContext): Pro
     }
 
     if (ctx.onKidProgressionUpdated) {
-      await ctx.onKidProgressionUpdated({
-        kid: result.member,
-        progression,
-        dayRecords,
-        family,
-        now
-      });
+      try {
+        await ctx.onKidProgressionUpdated({
+          kid: result.member,
+          progression,
+          dayRecords,
+          family,
+          now
+        });
+      } catch (error) {
+        console.error('Post-commit progression badge evaluation failed', {
+          kidId: result.member.id,
+          code: safeErrorCode(error)
+        });
+      }
     }
 
     return result;

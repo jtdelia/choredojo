@@ -782,6 +782,20 @@ else
   service_url="${service_url%/}"
 fi
 
+# Always pin TICK_AUDIENCE on Cloud Run so the OIDC verifier never falls back to request headers.
+if [ -z "$TICK_AUDIENCE" ]; then
+  if [ "$DRY_RUN" = "1" ]; then
+    pinned_tick_audience="https://<cloud-run-hostname>/internal/tick"
+  else
+    pinned_tick_audience="${service_url}/internal/tick"
+  fi
+  run_cmd gcloud run services update "$SERVICE_NAME" \
+    "--project=${GCP_PROJECT_ID}" \
+    "--region=${GCP_REGION}" \
+    "--update-env-vars=^|^TICK_AUDIENCE=${pinned_tick_audience}" \
+    "--quiet"
+fi
+
 # 7. Configure Identity Platform (Google sign-in provider and authorized domains).
 step "7/10 Configuring Identity Platform Google sign-in and authorized domains"
 ITK_INIT_URL="https://identitytoolkit.googleapis.com/v2/projects/${GCP_PROJECT_ID}/identityPlatform:initializeAuth"

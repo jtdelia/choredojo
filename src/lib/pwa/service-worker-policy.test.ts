@@ -223,10 +223,10 @@ describe('service worker app-shell caching and bypass policy', () => {
     ).toBe(false);
   });
 
-  it('precaches static app-shell assets on install and deletes stale caches on activate', async () => {
+  it('precaches static app-shell assets on install and deletes only stale ChoreDojo shell caches on activate', async () => {
     const { storage, cachesMap } = createMemoryCacheStorage({
       [getShellCacheName('v0')]: { '/old.js': new Response('old') },
-      'other-stale-cache': { '/stale.js': new Response('stale') }
+      'other-app-v1': { '/unrelated.js': new Response('keep-me') }
     });
     const skipWaiting = vi.fn(async () => {});
     const claimClients = vi.fn(async () => {});
@@ -251,7 +251,9 @@ describe('service worker app-shell caching and bypass policy', () => {
 
     await handlers.handleActivate();
     expect(claimClients).toHaveBeenCalledTimes(1);
-    expect([...cachesMap.keys()]).toEqual([getShellCacheName('v1')]);
+    expect([...cachesMap.keys()].sort()).toEqual([getShellCacheName('v1'), 'other-app-v1'].sort());
+    expect(cachesMap.has(getShellCacheName('v0'))).toBe(false);
+    expect(cachesMap.has('other-app-v1')).toBe(true);
   });
 
   it('serves cached static assets fast on fetch, bypasses dynamic/API/auth requests completely, and never caches private or error responses', async () => {

@@ -34,12 +34,21 @@
   let targetGoalId = $state('');
   let moveAmount = $state('');
   let moveNote = $state('');
+  let moveOperationId = $state('');
 
   // Pay out tab state
   let payoutArchiveAfter = $state(true);
   let payoutNote = $state('');
+  let payoutOperationId = $state('');
 
   let initializedForKey = $state<string | null>(null);
+
+  function generateOperationId(): string {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+      return crypto.randomUUID();
+    }
+    return `op_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+  }
 
   const selectedGoal = $derived.by(() => {
     if (goals.length === 0) {
@@ -82,8 +91,10 @@
         moveAmount =
           activeGoal.balanceCents > 0 ? formatCentsForDollarInput(activeGoal.balanceCents) : '';
         moveNote = '';
+        moveOperationId = generateOperationId();
         payoutArchiveAfter = true;
         payoutNote = '';
+        payoutOperationId = generateOperationId();
       }
     }
   });
@@ -123,6 +134,8 @@
         }
         if (result.type === 'success') {
           const message = typeof result.data?.message === 'string' ? result.data.message : null;
+          moveOperationId = generateOperationId();
+          payoutOperationId = generateOperationId();
           open = false;
           await update();
           if (message) {
@@ -390,6 +403,7 @@
                   {:else}
                     <input type="hidden" name="goalId" value={selectedGoal.id} />
                   {/if}
+                  <input type="hidden" name="operationId" value={moveOperationId} />
 
                   <fieldset class="space-y-2">
                     <legend class="text-sm font-medium text-ink">Move money to</legend>
@@ -411,6 +425,7 @@
                           checked={moveDestination === 'goal'}
                           onchange={() => {
                             moveDestination = 'goal';
+                            moveOperationId = generateOperationId();
                             errorMessage = null;
                           }}
                           class="sr-only"
@@ -432,6 +447,7 @@
                           checked={moveDestination === 'vault'}
                           onchange={() => {
                             moveDestination = 'vault';
+                            moveOperationId = generateOperationId();
                             errorMessage = null;
                           }}
                           class="sr-only"
@@ -493,6 +509,9 @@
                         inputmode="decimal"
                         required
                         bind:value={moveAmount}
+                        oninput={() => {
+                          moveOperationId = generateOperationId();
+                        }}
                         placeholder={formatCentsForDollarInput(selectedGoal.balanceCents)}
                         class="min-h-[44px] w-full rounded-xl border border-border-strong bg-canvas py-2 pr-3.5 pl-7 text-sm font-semibold text-ink tabular-nums placeholder:text-ink-muted focus:border-accent focus:outline-2 focus:outline-offset-0 focus:outline-accent"
                       />
@@ -511,7 +530,7 @@
                       bind:value={moveNote}
                       placeholder={moveDestination === 'goal'
                         ? 'e.g. Switched to new bike goal'
-                        : 'e.g. Moved extra savings to Vault'}
+                        : 'e.g. Moved extra money to Vault'}
                       class="min-h-[44px] w-full rounded-xl border border-border-strong bg-canvas px-3.5 py-2 text-sm text-ink placeholder:text-ink-muted focus:border-accent focus:outline-2 focus:outline-offset-0 focus:outline-accent"
                     />
                   </div>
@@ -566,6 +585,7 @@
                   class="mt-4 space-y-4"
                 >
                   <input type="hidden" name="goalId" value={selectedGoal.id} />
+                  <input type="hidden" name="operationId" value={payoutOperationId} />
 
                   <div
                     class="rounded-xl border border-border bg-canvas px-3.5 py-3 text-sm text-ink-secondary"

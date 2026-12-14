@@ -23,23 +23,12 @@
   import type { CelebrationSummaryItem } from '$lib/components/ui/ConfettiCelebrationSheet.svelte';
   import type { PageData } from './$types';
 
-  type RequestSheetModule = typeof import('$lib/components/kid/RequestSheet.svelte');
-  type CelebrationSheetModule = typeof import('$lib/components/ui/ConfettiCelebrationSheet.svelte');
-
-  // Lazy-loaded modal sheets so Kid Home initial JS stays strictly under the 100 KB budget.
-  const loadRequestSheet = (): Promise<RequestSheetModule> =>
-    import('$lib/components/kid/RequestSheet.svelte');
-  const loadCelebrationSheet = (): Promise<CelebrationSheetModule> =>
-    import('$lib/components/ui/ConfettiCelebrationSheet.svelte');
-
-  let { data }: { data: PageData } = $props();
-
-  let RequestSheetComponent = $state<Component<{
+  type RequestSheetProps = {
     open: boolean;
     accent: AccentColorId;
     onCreated: () => Promise<void> | void;
-  }> | null>(null);
-  let CelebrationSheetComponent = $state<Component<{
+  };
+  type CelebrationSheetProps = {
     open: boolean;
     items: readonly CelebrationSummaryItem[];
     oldBalanceCents?: number;
@@ -49,7 +38,18 @@
     accent?: AccentColorId;
     dismissLabel?: string;
     onDismiss?: () => void;
-  }> | null>(null);
+  };
+
+  // Lazy-loaded modal sheets so Kid Home initial JS stays strictly under the 100 KB budget.
+  const loadRequestSheet = (): Promise<{ default: Component<RequestSheetProps> }> =>
+    import('$lib/components/kid/RequestSheet.svelte');
+  const loadCelebrationSheet = (): Promise<{ default: Component<CelebrationSheetProps> }> =>
+    import('$lib/components/ui/ConfettiCelebrationSheet.svelte');
+
+  let { data }: { data: PageData } = $props();
+
+  let RequestSheetComponent = $state<Component<RequestSheetProps> | null>(null);
+  let CelebrationSheetComponent = $state<Component<CelebrationSheetProps> | null>(null);
 
   let requestSheetOpen = $state(false);
   let celebrationSheetOpen = $state(false);

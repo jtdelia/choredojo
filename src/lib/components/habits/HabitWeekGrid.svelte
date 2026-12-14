@@ -215,7 +215,7 @@
                       type="button"
                       disabled
                       aria-disabled="true"
-                      aria-label={`${kid.name} ${row.name} ${dayLabel} (future day, cannot check)`}
+                      aria-label={`${kid.name} ${row.name} ${dayLabel} (${cell.status === 'future' ? 'future day, cannot check' : 'not assigned on this day'})`}
                       data-testid="habit-week-cell"
                       data-habit-id={row.habitId}
                       data-date={cell.date}

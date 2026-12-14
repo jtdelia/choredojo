@@ -502,6 +502,53 @@ describe('Day rollover engine, missed one-time penalties, Allowance on Payday, a
     expect((await store.getMember(riley.id))?.spendableCents).toBe(600);
   });
 
+  it('runs midnight catch-up on authenticated app API requests while keeping /api/rev, /healthz, /api/auth/*, /__/auth/*, and /internal/* untouched', async () => {
+    // Thursday 2026-06-18 16:00 PDT
+    const { store, clock, service, parentSession, parentToken, riley, rileyToken } =
+      await seedTestFamily({
+        initialIso: '2026-06-18T23:00:00.000Z',
+        timezone: 'America/Los_Angeles'
+      });
+    await service.updateKidAllowance(parentSession, riley.id, { cents: 600, payday: 5 });
+
+    // Advance past midnight to Friday 2026-06-19 07:30 PDT without calling /internal/tick
+    clock.set('2026-06-19T14:30:00.000Z');
+
+    // Excluded routes must NOT trigger catch-up rollover
+    for (const skippedPath of ['/api/rev', '/healthz', '/api/auth/logout', '/__/auth/handler']) {
+      const skippedRes = await runHandleRequest({
+        service,
+        pathname: skippedPath,
+        cookieToken: rileyToken
+      });
+      expect(skippedRes.status).toBe(200);
+    }
+    expect(await store.getDayRecord(riley.id, parseLocalDay('2026-06-18'))).toBeNull();
+    expect((await store.getMember(riley.id))?.spendableCents).toBe(0);
+
+    // Authenticated API request (/api/kid/home) triggers catch-up rollover before serving
+    const kidApiRes = await runHandleRequest({
+      service,
+      pathname: '/api/kid/home',
+      cookieToken: rileyToken
+    });
+    expect(kidApiRes.status).toBe(200);
+    expect(await store.getDayRecord(riley.id, parseLocalDay('2026-06-18'))).not.toBeNull();
+    expect((await store.getMember(riley.id))?.spendableCents).toBe(600);
+    expect((await store.getFamily())?.lastRolledOverDate).toBe('2026-06-18');
+
+    // Advance another day to Saturday 2026-06-20 and verify /api/approvals triggers catch-up too
+    clock.set('2026-06-20T14:30:00.000Z');
+    const approvalsApiRes = await runHandleRequest({
+      service,
+      pathname: '/api/approvals',
+      cookieToken: parentToken
+    });
+    expect(approvalsApiRes.status).toBe(200);
+    expect(await store.getDayRecord(riley.id, parseLocalDay('2026-06-19'))).not.toBeNull();
+    expect((await store.getFamily())?.lastRolledOverDate).toBe('2026-06-19');
+  });
+
   it('blocks redoing a sent-back past-day Completion, charges its one-time penalty immediately (honoring allowNegative), and updates the frozen DayRecord', async () => {
     // Monday 2026-06-15 10:00 PDT
     const { store, clock, service, parentSession, riley, sam, rileySession, samSession } =
@@ -692,6 +739,92 @@ describe('Day rollover engine, missed one-time penalties, Allowance on Payday, a
     const repeatSafety = await service.rolloverToNow();
     expect(repeatSafety.totalAllowancesPaidCount).toBe(0);
     expect((await store.getMember(riley.id))?.spendableCents).toBe(1125);
+    expect((await service.reconcileFamilyLedgers()).ok).toBe(true);
+  });
+
+  it('charges the original snapshotted penalty when a one-time Chore penalty or repeat is edited before sending back yesterday completion', async () => {
+    // Monday 2026-06-15 10:00 PDT
+    const { store, clock, service, parentSession, riley, sam, rileySession, samSession } =
+      await seedTestFamily({
+        initialIso: '2026-06-15T17:00:00.000Z',
+        timezone: 'America/Los_Angeles'
+      });
+
+    await service.applyManualAdjustment(parentSession, riley.id, {
+      direction: 'credit',
+      amountCents: 500,
+      note: 'Opening Riley'
+    });
+    await service.applyManualAdjustment(parentSession, sam.id, {
+      direction: 'credit',
+      amountCents: 500,
+      note: 'Opening Sam'
+    });
+
+    const monday = parseLocalDay('2026-06-15');
+    // Case A: Chore rolled over into frozen DayRecord, then parent edits penaltyCents and repeat to daily before send-back
+    const rolledChore = await service.createChore(parentSession, {
+      name: 'Clean garage',
+      icon: 'broom',
+      rewardCents: 200,
+      mode: 'each',
+      kidIds: [riley.id],
+      repeat: 'once',
+      onceOn: monday,
+      penaltyCents: 125
+    });
+    // Case B: Chore NOT rolled over yet when parent edits penaltyCents & repeat before send-back (uses completion snapshot)
+    const preRolloverChore = await service.createChore(parentSession, {
+      name: 'Sweep porch',
+      icon: 'broom',
+      rewardCents: 150,
+      mode: 'each',
+      kidIds: [sam.id],
+      repeat: 'once',
+      onceOn: monday,
+      penaltyCents: 90
+    });
+
+    const rileyComp = await service.checkChore(rileySession, rolledChore.id);
+    const samComp = await service.checkChore(samSession, preRolloverChore.id);
+    expect(rileyComp.penaltyCents).toBe(125);
+    expect(samComp.penaltyCents).toBe(90);
+
+    // Advance to Tuesday 2026-06-16 08:00 PDT
+    clock.set('2026-06-16T15:00:00.000Z');
+
+    // Case B: BEFORE rollover runs, edit preRolloverChore to daily (clears penaltyCents) and send back Sam's completion
+    await service.updateChore(parentSession, preRolloverChore.id, {
+      repeat: 'daily',
+      onceOn: null,
+      penaltyCents: null
+    });
+    await service.sendBackCompletion(parentSession, samComp.id, 'Still dusty');
+    expect((await store.getMember(sam.id))?.spendableCents).toBe(410); // 500 - 90
+
+    // Now run rollover so Riley's Monday DayRecord is frozen with penaltyCents=125
+    await service.rolloverToNow();
+
+    // Case A: AFTER rollover, edit rolledChore's penaltyCents to $0.10 (and change name) before sending back Riley's completion
+    await service.updateChore(parentSession, rolledChore.id, {
+      name: 'Renamed garage chore',
+      penaltyCents: 10
+    });
+    await service.sendBackCompletion(parentSession, rileyComp.id, 'Not finished');
+    expect((await store.getMember(riley.id))?.spendableCents).toBe(375); // 500 - 125
+
+    const ledger = await store.listLedgerEntries();
+    expect(
+      ledger.find((e) => e.id === makePenaltyLedgerId(rolledChore.id, riley.id, monday))
+    ).toMatchObject({
+      amountCents: -125,
+      note: 'Missed: Clean garage'
+    });
+    expect(
+      ledger.find((e) => e.id === makePenaltyLedgerId(preRolloverChore.id, sam.id, monday))
+    ).toMatchObject({
+      amountCents: -90
+    });
     expect((await service.reconcileFamilyLedgers()).ok).toBe(true);
   });
 });

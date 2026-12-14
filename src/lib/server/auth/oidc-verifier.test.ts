@@ -68,11 +68,14 @@ describe('auth/oidc-verifier (Cloud Scheduler Google OIDC)', () => {
     expect(schedulerOidcErrorToHttpStatus('scheduler_not_configured')).toBe(503);
   });
 
-  it('resolves explicit TICK_AUDIENCE or derives origin and full path audiences from request headers', () => {
+  it('strictly pins configured TICK_AUDIENCE or derives audiences from request URL origin without trusting spoofed forwarded headers', () => {
     expect(
       resolveExpectedTickAudiences({
         url: new URL('http://127.0.0.1:8080/internal/tick'),
-        headers: new Headers(),
+        headers: new Headers({
+          'x-forwarded-proto': 'https',
+          'x-forwarded-host': 'attacker.example'
+        }),
         configuredAudience: 'https://choredojo.run.app/internal/tick'
       })
     ).toEqual(['https://choredojo.run.app/internal/tick']);
@@ -82,13 +85,11 @@ describe('auth/oidc-verifier (Cloud Scheduler Google OIDC)', () => {
         url: new URL('http://127.0.0.1:8080/internal/tick'),
         headers: new Headers({
           'x-forwarded-proto': 'https',
-          'x-forwarded-host': 'choredojo-xyz.us-west1.run.app'
+          'x-forwarded-host': 'attacker.example',
+          host: 'spoofed.example'
         })
       })
-    ).toEqual([
-      'https://choredojo-xyz.us-west1.run.app',
-      'https://choredojo-xyz.us-west1.run.app/internal/tick'
-    ]);
+    ).toEqual(['http://127.0.0.1:8080', 'http://127.0.0.1:8080/internal/tick']);
   });
 
   it('verifies a valid RS256 Google OIDC token and caches JWKS across calls', async () => {

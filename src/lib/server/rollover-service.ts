@@ -12,7 +12,8 @@ import {
   type LocalDay
 } from './domain';
 import type { FamilyServiceStore } from './family-service';
-import type { CompletionRecord, FamilyRecord, FamilyStore } from './store';
+import { safeErrorCode } from './http-errors';
+import type { CompletionRecord, FamilyRecord, FamilyStore, MemberRecord } from './store';
 
 export interface RolloverLogger {
   error(message: string, details?: Record<string, unknown>): void;
@@ -119,6 +120,54 @@ export function createRolloverMethods(ctx: RolloverRuntimeContext): RolloverServ
     const recordJobRunIfAbsent = ctx.requireStoreMethod('recordJobRunIfAbsent');
     const payAllowanceIdempotent = ctx.requireStoreMethod('payAllowanceIdempotent');
 
+    async function payAllowancesForLocalDay(
+      allowanceDate: LocalDay,
+      loadActiveKids: () => Promise<readonly MemberRecord[]>
+    ): Promise<{ paidCount: number; paidCents: number }> {
+      const existingAllowanceJob = await getJobRun('allowance', allowanceDate);
+      if (existingAllowanceJob) {
+        return { paidCount: 0, paidCents: 0 };
+      }
+
+      const activeKidsForPayday = await loadActiveKids();
+      const payments = computePaydayAllowances({
+        newDay: allowanceDate,
+        activeKids: activeKidsForPayday
+      });
+      let paidCount = 0;
+      let paidCents = 0;
+      for (const payment of payments) {
+        const paid = await payAllowanceIdempotent({
+          kidId: payment.kidId,
+          date: allowanceDate,
+          amountCents: payment.amountCents,
+          at: nowIso
+        });
+        if (paid.created && paid.paidCents > 0) {
+          paidCount += 1;
+          paidCents += paid.paidCents;
+          if (ctx.onAllowancePaid) {
+            try {
+              await ctx.onAllowancePaid({
+                kidId: payment.kidId,
+                date: allowanceDate,
+                amountCents: paid.paidCents,
+                now
+              });
+            } catch (error) {
+              logger.error('Post-commit allowance badge evaluation failed', {
+                kidId: payment.kidId,
+                date: allowanceDate,
+                code: safeErrorCode(error)
+              });
+            }
+          }
+        }
+      }
+      await recordJobRunIfAbsent({ step: 'allowance', date: allowanceDate, ranAt: nowIso });
+      return { paidCount, paidCents };
+    }
+
     const dayResults: RolloverDayResult[] = [];
     const processedDays: LocalDay[] = [];
     let totalDayRecordsWritten = 0;
@@ -153,8 +202,6 @@ export function createRolloverMethods(ctx: RolloverRuntimeContext): RolloverServ
         let dayRecordsWritten = 0;
         let penaltiesChargedCount = 0;
         let penaltiesChargedCents = 0;
-        let allowancesPaidCount = 0;
-        let allowancesPaidCents = 0;
         const allowanceDate = addLocalDays(endedDay, 1);
 
         let completionsForDay: CompletionRecord[] | null = null;
@@ -239,34 +286,8 @@ export function createRolloverMethods(ctx: RolloverRuntimeContext): RolloverServ
         }
 
         // Step 4: Pay weekly Allowance for kids whose Payday is the new day
-        const existingAllowanceJob = await getJobRun('allowance', allowanceDate);
-        if (!existingAllowanceJob) {
-          const payments = computePaydayAllowances({
-            newDay: allowanceDate,
-            activeKids
-          });
-          for (const payment of payments) {
-            const paid = await payAllowanceIdempotent({
-              kidId: payment.kidId,
-              date: allowanceDate,
-              amountCents: payment.amountCents,
-              at: nowIso
-            });
-            if (paid.created && paid.paidCents > 0) {
-              allowancesPaidCount += 1;
-              allowancesPaidCents += paid.paidCents;
-              if (ctx.onAllowancePaid) {
-                await ctx.onAllowancePaid({
-                  kidId: payment.kidId,
-                  date: allowanceDate,
-                  amountCents: paid.paidCents,
-                  now
-                });
-              }
-            }
-          }
-          await recordJobRunIfAbsent({ step: 'allowance', date: allowanceDate, ranAt: nowIso });
-        }
+        const { paidCount: allowancesPaidCount, paidCents: allowancesPaidCents } =
+          await payAllowancesForLocalDay(allowanceDate, async () => activeKids);
 
         await advanceLastRolledOverDate(endedDay);
 
@@ -292,36 +313,15 @@ export function createRolloverMethods(ctx: RolloverRuntimeContext): RolloverServ
     ) {
       // Safety check: if yesterday was already marked rolled over without paying today's Payday Allowance,
       // pay today's Payday Allowance once (idempotently gated by jobRuns/allowance_{today}).
-      const existingTodayAllowance = await getJobRun('allowance', today);
-      if (!existingTodayAllowance) {
-        const listMembers = ctx.requireStoreMethod('listMembers');
+      const listMembers = ctx.requireStoreMethod('listMembers');
+      const todayAllowanceResult = await payAllowancesForLocalDay(today, async () => {
         const activeMembers = await listMembers({ includeArchived: false });
-        const activeKids = activeMembers
+        return activeMembers
           .filter((member) => member.role === 'kid')
           .sort((a, b) => a.id.localeCompare(b.id));
-        const payments = computePaydayAllowances({ newDay: today, activeKids });
-        for (const payment of payments) {
-          const paid = await payAllowanceIdempotent({
-            kidId: payment.kidId,
-            date: today,
-            amountCents: payment.amountCents,
-            at: nowIso
-          });
-          if (paid.created && paid.paidCents > 0) {
-            totalAllowancesPaidCount += 1;
-            totalAllowancesPaidCents += paid.paidCents;
-            if (ctx.onAllowancePaid) {
-              await ctx.onAllowancePaid({
-                kidId: payment.kidId,
-                date: today,
-                amountCents: paid.paidCents,
-                now
-              });
-            }
-          }
-        }
-        await recordJobRunIfAbsent({ step: 'allowance', date: today, ranAt: nowIso });
-      }
+      });
+      totalAllowancesPaidCount += todayAllowanceResult.paidCount;
+      totalAllowancesPaidCents += todayAllowanceResult.paidCents;
     }
 
     // Step 5: Reconcile all family ledgers and log any discrepancy

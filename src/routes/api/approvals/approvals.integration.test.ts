@@ -804,4 +804,144 @@ describe('Approvals API (/api/approvals) and /manage/approve server (integration
 
     expect((await service.reconcileFamilyLedgers()).ok).toBe(true);
   });
+
+  it('handles approveCashout and denyCashout via /api/approvals and /manage/approve actions, updating badge count and Ledger reconciliation', async () => {
+    const { service, parentSession, kid1Session, kid2Session, kid1Id } = await seedFamilyWithKids();
+
+    // Fund Riley ($5.00) and Sam ($3.00)
+    const rReq = await service.createRequest(kid1Session, {
+      kind: 'did',
+      name: 'Yard work',
+      icon: 'broom',
+      amountCents: 500
+    });
+    await service.approveDidRequest(parentSession, rReq.id, 500);
+
+    const sReq = await service.createRequest(kid2Session, {
+      kind: 'did',
+      name: 'Washed dishes',
+      icon: 'dishes',
+      amountCents: 300
+    });
+    await service.approveDidRequest(parentSession, sReq.id, 300);
+
+    const rileyCashout = await service.requestCashout(kid1Session, 500);
+    const samCashout = await service.requestCashout(kid2Session, 200);
+
+    // Parent layout badge counts both pending cash-outs
+    const layoutBefore = await parentLayoutLoad({
+      locals: { familyService: service, session: parentSession }
+    } as Parameters<typeof parentLayoutLoad>[0]);
+    expect(layoutBefore).toEqual({ pendingApprovalsCount: 2 });
+
+    // /manage/approve with ?kid filter shows only Riley's cash-out
+    const filteredLoad = await approvePageLoad({
+      url: new URL(`https://choredojo.run.app/manage/approve?kid=${kid1Id}`),
+      locals: { familyService: service, session: parentSession }
+    } as Parameters<typeof approvePageLoad>[0]);
+    if (!filteredLoad) {
+      throw new Error('Expected /manage/approve load data');
+    }
+    expect(filteredLoad.cashouts).toHaveLength(1);
+    expect(filteredLoad.cashouts[0]).toMatchObject({
+      id: rileyCashout.id,
+      kidId: kid1Id,
+      amountCents: 500,
+      vaultShareCents: 100,
+      kidCashCents: 400
+    });
+    expect(filteredLoad.totalPendingCount).toBe(2);
+
+    // Kid cannot call approveCashout or denyCashout on /api/approvals
+    const kidApproveRes = await callApprovalsApi({
+      service,
+      session: kid1Session,
+      body: { action: 'approveCashout', cashoutId: rileyCashout.id }
+    });
+    expect(kidApproveRes.status).toBe(403);
+
+    // Parent approves Riley's cash-out via /api/approvals
+    const approveRes = await callApprovalsApi({
+      service,
+      session: parentSession,
+      body: { action: 'approveCashout', cashoutId: rileyCashout.id }
+    });
+    expect(approveRes.status).toBe(200);
+    expect(await approveRes.json()).toMatchObject({
+      ok: true,
+      action: 'approveCashout',
+      kidCashCents: 400,
+      cashout: { id: rileyCashout.id, status: 'approved', amountCents: 500, vaultShareCents: 100 },
+      member: { id: kid1Id, spendableCents: 0, vaultCents: 100 }
+    });
+
+    // Duplicate approveCashout returns 409 conflict
+    const duplicateApprove = await callApprovalsApi({
+      service,
+      session: parentSession,
+      body: { action: 'approveCashout', cashoutId: rileyCashout.id }
+    });
+    expect(duplicateApprove.status).toBe(409);
+
+    // Parent denies Sam's cash-out via /api/approvals -> releases held funds back into Available
+    const denyRes = await callApprovalsApi({
+      service,
+      session: parentSession,
+      body: { action: 'denyCashout', cashoutId: samCashout.id }
+    });
+    expect(denyRes.status).toBe(200);
+    expect(await denyRes.json()).toMatchObject({
+      ok: true,
+      action: 'denyCashout',
+      cashout: { id: samCashout.id, status: 'denied' }
+    });
+
+    const samWallet = await service.getKidWallet(kid2Session);
+    expect(samWallet.summary).toMatchObject({
+      balanceCents: 300,
+      spendableCents: 300,
+      pendingCashoutsCents: 0,
+      availableCents: 300
+    });
+
+    // Progressive-enhancement form actions for approveCashout and denyCashout
+    const samCashout2 = await service.requestCashout(kid2Session, 100);
+    const approveActionRes = await approvePageActions.approveCashout(
+      makeFormActionEvent({
+        service,
+        session: parentSession,
+        fields: { cashoutId: samCashout2.id }
+      })
+    );
+    expect(isActionFailure(approveActionRes)).toBe(false);
+    expect(approveActionRes).toMatchObject({
+      action: 'approveCashout',
+      success: true,
+      cashoutId: samCashout2.id
+    });
+
+    const samCashout3 = await service.requestCashout(kid2Session, 100);
+    const denyActionRes = await approvePageActions.denyCashout(
+      makeFormActionEvent({
+        service,
+        session: parentSession,
+        fields: { cashoutId: samCashout3.id }
+      })
+    );
+    expect(isActionFailure(denyActionRes)).toBe(false);
+    expect(denyActionRes).toMatchObject({
+      action: 'denyCashout',
+      success: true,
+      cashoutId: samCashout3.id
+    });
+
+    const layoutAfter = await parentLayoutLoad({
+      locals: { familyService: service, session: parentSession }
+    } as Parameters<typeof parentLayoutLoad>[0]);
+    expect(layoutAfter).toEqual({ pendingApprovalsCount: 0 });
+
+    const reconciliation = await service.reconcileFamilyLedgers();
+    expect(reconciliation.ok).toBe(true);
+    expect(reconciliation.discrepancies).toEqual([]);
+  });
 });

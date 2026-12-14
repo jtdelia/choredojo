@@ -1,5 +1,6 @@
 import type { Firestore } from 'firebase-admin/firestore';
 import { createAuthStore } from './auth-store';
+import { createCashoutStore } from './cashout-store';
 import { createCelebrationStore } from './celebration-store';
 import { createChoreStore } from './chore-store';
 import { createCompletionStore } from './completion-store';
@@ -15,6 +16,8 @@ import type { FamilyStore } from './types';
 export { COLLECTIONS, FAMILY_DOC_PATH, StoreError } from './types';
 export type {
   ApprovalCelebrationPayload,
+  ApproveCashoutInput,
+  ApproveCashoutResult,
   ApproveCompletionInput,
   ApproveCompletionResult,
   ApproveDidRequestInput,
@@ -38,6 +41,7 @@ export type {
   CreateMemberInput,
   CreateRequestInput,
   CreateSessionInput,
+  DenyCashoutInput,
   DeviceLinkRecord,
   ExportedDocument,
   FamilyDataExport,
@@ -57,6 +61,7 @@ export type {
   RedeemDeviceLinkInput,
   RedeemDeviceLinkResult,
   RejectRequestInput,
+  RequestCashoutInput,
   RequestRecord,
   SendBackCompletionInput,
   SessionRecord,
@@ -83,6 +88,7 @@ export function createFamilyStore(db?: Firestore): FamilyStore {
     ...createRequestStore(ctx),
     ...createCelebrationStore(ctx),
     ...createLedgerStore(ctx),
+    ...createCashoutStore(ctx),
     ...createAuthStore(ctx),
     ...createExportStore(ctx)
   };

@@ -6,6 +6,7 @@ import {
   getTestFirestore
 } from '$lib/server/testing/emulators';
 import { createAuthStore } from './auth-store';
+import { createCashoutStore } from './cashout-store';
 import { createCelebrationStore } from './celebration-store';
 import { createChoreStore } from './chore-store';
 import { createCompletionStore } from './completion-store';
@@ -111,6 +112,7 @@ describe('modular Firestore store composition (emulator integration)', () => {
       ...createRequestStore(ctx),
       ...createCelebrationStore(ctx),
       ...createLedgerStore(ctx),
+      ...createCashoutStore(ctx),
       ...createAuthStore(ctx),
       ...createExportStore(ctx)
     };

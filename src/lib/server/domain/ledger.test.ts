@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
+  computeCashoutVaultSplit,
   computeKidAvailableCents,
   computeKidTotalBalanceCents,
+  makeCashoutSpendableLedgerId,
+  makeCashoutVaultLedgerId,
   makeCompletionLedgerId,
   makeRequestLedgerId,
   reconcileFamilyLedgers,
@@ -11,7 +14,7 @@ import {
 } from './ledger';
 
 describe('ledger idempotency keys and balance calculation (Spec §§3.6, 5.1)', () => {
-  it('builds deterministic ledger document IDs for completions and requests', () => {
+  it('builds deterministic ledger document IDs for completions, requests, and cash-outs', () => {
     expect(makeCompletionLedgerId('chore-1_kid-1_2026-06-15')).toBe(
       'completion_chore-1_kid-1_2026-06-15'
     );
@@ -19,9 +22,67 @@ describe('ledger idempotency keys and balance calculation (Spec §§3.6, 5.1)', 
       'completion_chore-1_race_2026-06-15'
     );
     expect(makeRequestLedgerId('req-42')).toBe('request_req-42');
+    expect(makeCashoutSpendableLedgerId('co-99')).toBe('cashout_co-99_spendable');
+    expect(makeCashoutVaultLedgerId('co-99')).toBe('cashout_co-99_vault');
 
     expect(() => makeCompletionLedgerId('  ')).toThrow(RangeError);
     expect(() => makeRequestLedgerId('')).toThrow(RangeError);
+    expect(() => makeCashoutSpendableLedgerId('  ')).toThrow(RangeError);
+    expect(() => makeCashoutVaultLedgerId('')).toThrow(RangeError);
+  });
+
+  it('computes cash-out Vault split rounded down to the cent with exact kid cash remainder', () => {
+    // Spec §3.6 worked example: $5.00 at 20% -> $4.00 kid cash, $1.00 Vault
+    expect(computeCashoutVaultSplit(500, 20)).toEqual({
+      amountCents: 500,
+      vaultPct: 20,
+      vaultShareCents: 100,
+      kidCashCents: 400
+    });
+
+    // Rounding down to the cent:
+    // $1.01 (101c) * 20% = 20.2c -> 20c Vault, 81c kid cash
+    expect(computeCashoutVaultSplit(101, 20)).toEqual({
+      amountCents: 101,
+      vaultPct: 20,
+      vaultShareCents: 20,
+      kidCashCents: 81
+    });
+    // $3.33 (333c) * 33% = 109.89c -> 109c Vault, 224c kid cash
+    expect(computeCashoutVaultSplit(333, 33)).toEqual({
+      amountCents: 333,
+      vaultPct: 33,
+      vaultShareCents: 109,
+      kidCashCents: 224
+    });
+    // $0.01 (1c) * 99% = 0.99c -> 0c Vault, 1c kid cash
+    expect(computeCashoutVaultSplit(1, 99)).toEqual({
+      amountCents: 1,
+      vaultPct: 99,
+      vaultShareCents: 0,
+      kidCashCents: 1
+    });
+    // Boundary percentages: 0% and 100%
+    expect(computeCashoutVaultSplit(450, 0)).toEqual({
+      amountCents: 450,
+      vaultPct: 0,
+      vaultShareCents: 0,
+      kidCashCents: 450
+    });
+    expect(computeCashoutVaultSplit(450, 100)).toEqual({
+      amountCents: 450,
+      vaultPct: 100,
+      vaultShareCents: 450,
+      kidCashCents: 0
+    });
+
+    // Invalid inputs throw RangeError
+    expect(() => computeCashoutVaultSplit(0, 20)).toThrow(RangeError);
+    expect(() => computeCashoutVaultSplit(-100, 20)).toThrow(RangeError);
+    expect(() => computeCashoutVaultSplit(12.5, 20)).toThrow(RangeError);
+    expect(() => computeCashoutVaultSplit(500, -1)).toThrow(RangeError);
+    expect(() => computeCashoutVaultSplit(500, 101)).toThrow(RangeError);
+    expect(() => computeCashoutVaultSplit(500, 20.5)).toThrow(RangeError);
   });
 
   it('computes total kid Balance as spendable + vault + all goals', () => {

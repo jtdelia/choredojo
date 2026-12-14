@@ -50,12 +50,16 @@ export {
   type ResolvedIcon
 } from '../../icons';
 export {
+  computeCashoutVaultSplit,
   computeKidAvailableCents,
   computeKidTotalBalanceCents,
+  makeCashoutSpendableLedgerId,
+  makeCashoutVaultLedgerId,
   makeCompletionLedgerId,
   makeRequestLedgerId,
   reconcileFamilyLedgers,
   type CashoutStatus,
+  type CashoutVaultSplit,
   type GoalBalanceLike,
   type LedgerDiscrepancy,
   type LedgerEntryKind,

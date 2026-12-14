@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { invalidateAll } from '$app/navigation';
+  import CashoutSheet from '$lib/components/kid/CashoutSheet.svelte';
   import {
     formatLedgerKindLabel,
     formatLedgerPlaceLabel,
@@ -12,6 +14,7 @@
   let { data }: { data: PageData } = $props();
 
   const wallet = $derived(data.wallet);
+  let cashoutSheetOpen = $state(false);
 </script>
 
 <svelte:head>
@@ -72,6 +75,19 @@
             {wallet.summary.vaultPct}% share on cash-outs
           </p>
         </div>
+      </div>
+
+      <div class="mt-4">
+        <button
+          type="button"
+          data-testid="wallet-cashout-button"
+          onclick={() => {
+            cashoutSheetOpen = true;
+          }}
+          class="inline-flex min-h-[44px] w-full items-center justify-center rounded-xl bg-accent px-4 py-2.5 text-sm font-bold text-on-accent shadow-sm transition-colors hover:bg-accent-strong focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+        >
+          Cash out
+        </button>
       </div>
     </section>
 
@@ -250,6 +266,17 @@
       {/if}
     </section>
   </div>
+
+  <CashoutSheet
+    bind:open={cashoutSheetOpen}
+    accent={wallet.kid.color}
+    availableCents={wallet.summary.availableCents}
+    minCashoutCents={wallet.summary.minCashoutCents}
+    vaultPct={wallet.summary.vaultPct}
+    onRequested={async () => {
+      await invalidateAll();
+    }}
+  />
 {:else}
   <section class="rounded-2xl border border-border bg-surface p-6 text-center shadow-sm">
     <h1 class="text-lg font-bold text-ink">Choose a kid profile</h1>

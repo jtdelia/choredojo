@@ -93,3 +93,57 @@ export function formatLedgerTimestamp(iso: string, timezone: string): string {
     return new Intl.DateTimeFormat('en-US', { ...options, timeZone: 'UTC' }).format(date);
   }
 }
+
+export type ParseCashoutDollarResult =
+  { readonly ok: true; readonly cents: number } | { readonly ok: false; readonly error: string };
+
+export interface CashoutSplitPreview {
+  readonly amountCents: number;
+  readonly vaultShareCents: number;
+  readonly kidCashCents: number;
+}
+
+const CASHOUT_DOLLAR_PATTERN = /^(?:\d+(?:\.\d{1,2})?|\.\d{1,2})$/;
+
+export function parseCashoutDollarAmountToCents(raw: string): ParseCashoutDollarResult {
+  if (typeof raw !== 'string') {
+    return { ok: false, error: 'Enter a cash-out amount of at least $0.01.' };
+  }
+
+  const trimmed = raw.trim().replace(/^\$/, '').trim();
+  if (trimmed.length === 0) {
+    return { ok: false, error: 'Enter a cash-out amount.' };
+  }
+
+  if (!CASHOUT_DOLLAR_PATTERN.test(trimmed)) {
+    return { ok: false, error: 'Enter a valid dollar amount (for example, 5.00).' };
+  }
+
+  const [wholePart = '', fractionalPart = ''] = trimmed.split('.');
+  const dollars = wholePart.length > 0 ? Number.parseInt(wholePart, 10) : 0;
+  const centsPart =
+    fractionalPart.length > 0 ? Number.parseInt(fractionalPart.padEnd(2, '0'), 10) : 0;
+  const cents = dollars * 100 + centsPart;
+
+  if (!Number.isSafeInteger(cents) || cents <= 0) {
+    return { ok: false, error: 'Cash-out amount must be at least $0.01.' };
+  }
+
+  return { ok: true, cents };
+}
+
+export function computeCashoutSplitPreview(
+  amountCents: number,
+  vaultPct: number
+): CashoutSplitPreview {
+  const safeAmount = Number.isSafeInteger(amountCents) && amountCents > 0 ? amountCents : 0;
+  const clampedPct = Number.isFinite(vaultPct)
+    ? Math.min(100, Math.max(0, Math.floor(vaultPct)))
+    : 0;
+  const vaultShareCents = Math.floor((safeAmount * clampedPct) / 100);
+  return {
+    amountCents: safeAmount,
+    vaultShareCents,
+    kidCashCents: safeAmount - vaultShareCents
+  };
+}

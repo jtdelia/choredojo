@@ -1,11 +1,16 @@
 <script lang="ts">
+  import { ChoreIcon } from '$lib/components/ui';
   import type { KidProgressBadgeView } from '$lib/server/family-service';
+  import { formatBadgeEarnedDate } from './progress-helpers';
 
   interface Props {
     badges: readonly KidProgressBadgeView[];
+    timezone?: string;
   }
 
-  let { badges }: Props = $props();
+  let { badges, timezone = 'UTC' }: Props = $props();
+
+  const earnedCount = $derived(badges.filter((badge) => badge.earned).length);
 </script>
 
 <section
@@ -16,32 +21,67 @@
   <div class="flex items-center justify-between gap-2">
     <h2 class="text-sm font-bold tracking-wide text-ink-secondary uppercase">Badges</h2>
     <span class="text-xs font-semibold text-ink-muted tabular-nums">
-      {badges.length} earned
+      {earnedCount} of {badges.length} earned
     </span>
   </div>
 
-  {#if badges.length > 0}
-    <ul class="mt-3 grid grid-cols-2 gap-2.5">
-      {#each badges as badge (badge.key)}
-        <li class="flex items-center gap-2.5 rounded-xl border border-border bg-canvas px-3 py-2.5">
-          <span
-            aria-hidden="true"
-            class="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-accent-soft text-sm font-bold text-accent-strong"
-          >
-            ★
-          </span>
-          <span class="truncate text-sm font-semibold text-ink">{badge.key}</span>
-        </li>
-      {/each}
-    </ul>
-  {:else}
-    <div
-      class="mt-3 rounded-xl border border-dashed border-border-strong bg-surface-subtle/40 p-4 text-center"
-    >
-      <p class="text-sm font-semibold text-ink">No badges yet</p>
-      <p class="mt-1 text-xs text-ink-secondary">
-        Keep completing chores, habits, and saving toward goals to unlock milestone badges.
-      </p>
-    </div>
-  {/if}
+  <ul class="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+    {#each badges as badge (badge.key)}
+      {@const formattedDate =
+        badge.earned && badge.earnedAt ? formatBadgeEarnedDate(badge.earnedAt, timezone) : ''}
+      <li
+        data-testid={`badge-card-${badge.key}`}
+        data-badge-earned={badge.earned ? 'true' : 'false'}
+        class={`flex items-start gap-3 rounded-xl border px-3.5 py-3 transition-colors ${
+          badge.earned
+            ? 'border-accent/35 bg-accent-soft/35'
+            : 'border-dashed border-border-strong bg-surface-subtle/40'
+        }`}
+      >
+        <span
+          aria-hidden="true"
+          class={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full ${
+            badge.earned
+              ? 'bg-accent-soft text-accent-strong'
+              : 'bg-surface-subtle text-ink-muted opacity-60 grayscale'
+          }`}
+        >
+          <ChoreIcon icon={badge.icon} size="md" />
+        </span>
+
+        <div class="min-w-0 flex-1">
+          <div class="flex flex-wrap items-center justify-between gap-1.5">
+            <span
+              class={`text-sm ${
+                badge.earned ? 'font-bold text-ink' : 'font-semibold text-ink-secondary'
+              }`}
+            >
+              {badge.name}
+            </span>
+            <span
+              class={`inline-flex shrink-0 rounded-full px-2 py-0.5 text-[11px] font-bold ${
+                badge.earned
+                  ? 'bg-status-success-soft text-status-success'
+                  : 'border border-border bg-surface-subtle text-ink-muted'
+              }`}
+            >
+              {badge.earned ? 'Earned' : 'Upcoming'}
+            </span>
+          </div>
+
+          <p class={`mt-0.5 text-xs ${badge.earned ? 'text-ink-secondary' : 'text-ink-muted'}`}>
+            {badge.description}
+          </p>
+
+          {#if badge.earned && badge.earnedAt}
+            <p class="mt-1.5 text-[11px] font-medium text-ink-secondary tabular-nums">
+              <time datetime={badge.earnedAt}>
+                {formattedDate ? `Earned ${formattedDate}` : 'Earned'}
+              </time>
+            </p>
+          {/if}
+        </div>
+      </li>
+    {/each}
+  </ul>
 </section>

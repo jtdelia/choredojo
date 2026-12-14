@@ -55,3 +55,26 @@ export function formatWeeklyChartSummary(
     .join(', ');
   return `Earned ${formatUsdCents(totalEarnedCents)} this week: ${breakdown}.`;
 }
+
+export function formatBadgeEarnedDate(earnedAtIso: string, timezone = 'UTC'): string {
+  const parsed = new Date(earnedAtIso);
+  if (Number.isNaN(parsed.getTime())) {
+    return '';
+  }
+
+  try {
+    return new Intl.DateTimeFormat('en-US', {
+      timeZone: timezone,
+      month: 'short',
+      day: 'numeric',
+      year: 'numeric'
+    }).format(parsed);
+  } catch {
+    return new Intl.DateTimeFormat('en-US', {
+      timeZone: 'UTC',
+      month: 'short',
+      day: 'numeric',
+      year: 'numeric'
+    }).format(parsed);
+  }
+}

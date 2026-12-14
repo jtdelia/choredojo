@@ -1,4 +1,5 @@
 import {
+  BADGE_CATALOG,
   BELT_IDS,
   computeBeltForPerfectDays,
   computeBeltProgressInfo,
@@ -9,6 +10,7 @@ import {
   makeBeltCelebrationId,
   recomputeDayRecordAfterHabitToggle,
   toLocalDay,
+  type BadgeKey,
   type BeltId,
   type BeltProgressInfo,
   type Clock,
@@ -44,8 +46,12 @@ export interface KidProgressBeltLadderStepView {
 }
 
 export interface KidProgressBadgeView {
-  key: string;
-  earnedAt: string;
+  key: BadgeKey;
+  name: string;
+  description: string;
+  icon: string;
+  earned: boolean;
+  earnedAt: string | null;
 }
 
 export interface KidProgressView {
@@ -398,9 +404,17 @@ export function createProgressionController(ctx: ProgressionRuntimeContext): Pro
         dayRecords: weekDayRecords
       });
 
-      const badges: KidProgressBadgeView[] = Object.entries(targetKid.badges)
-        .map(([key, earnedAt]) => ({ key, earnedAt }))
-        .sort((a, b) => a.earnedAt.localeCompare(b.earnedAt) || a.key.localeCompare(b.key));
+      const badges: KidProgressBadgeView[] = BADGE_CATALOG.map((badge) => {
+        const earnedAt = targetKid.badges[badge.key] ?? null;
+        return {
+          key: badge.key,
+          name: badge.name,
+          description: badge.description,
+          icon: badge.icon,
+          earned: earnedAt !== null,
+          earnedAt
+        };
+      });
 
       return {
         today,

@@ -50,6 +50,15 @@ export {
   type ResolvedIcon
 } from '../../icons';
 export {
+  HABIT_NAME_MAX_LENGTH,
+  HABIT_NAME_MIN_LENGTH,
+  MAX_HABITS_PER_KID,
+  validateHabitInput,
+  validateKidHabitIds,
+  type HabitValidationInput,
+  type ValidatedHabitFields
+} from './habits';
+export {
   computeCashoutVaultSplit,
   computeKidAvailableCents,
   computeKidTotalBalanceCents,

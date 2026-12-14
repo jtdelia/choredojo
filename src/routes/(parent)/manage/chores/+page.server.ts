@@ -115,11 +115,13 @@ export const load: PageServerLoad = async ({ locals, url }) => {
   const familyService = locals.familyService ?? getFamilyService();
   const kidFilter = url.searchParams.get('kid') ?? undefined;
   const fromRequestId = url.searchParams.get('fromRequest') ?? undefined;
+  const fromHabitId = url.searchParams.get('fromHabit') ?? undefined;
 
   try {
     return await familyService.getParentChoresView(locals.session, {
       kidFilter,
-      fromRequestId
+      fromRequestId,
+      fromHabitId
     });
   } catch (err) {
     if (err instanceof FamilyServiceError) {

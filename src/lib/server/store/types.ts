@@ -6,6 +6,10 @@ import type {
   ChoreMode,
   ChoreRepeat,
   CompletionStatus,
+  DayRecord,
+  DayRecordItem,
+  DayRecordItemOutcome,
+  DayRecordItemSource,
   LedgerEntryKind,
   LedgerPlace,
   LocalDay,
@@ -15,6 +19,7 @@ import type {
   PinLockoutState,
   RequestKind,
   RequestStatus,
+  RolloverJobStep,
   SessionKind,
   StarterChorePreset,
   StarterHabitPreset,
@@ -62,6 +67,7 @@ export type StoreErrorCode =
   | 'completion_not_owner'
   | 'completion_not_pending'
   | 'completion_stale'
+  | 'completion_cannot_redo'
   | 'request_not_found'
   | 'request_not_owner'
   | 'request_not_pending'
@@ -177,6 +183,7 @@ export interface CompletionRecord {
   decidedAt?: string;
   decidedBy?: string;
   reason?: string;
+  cannotRedo?: boolean;
 }
 
 export interface RequestRecord {
@@ -480,6 +487,7 @@ export interface SendBackCompletionInput {
   completionId: string;
   decidedBy: string;
   decidedAt: string;
+  today?: LocalDay;
   reason?: string;
   expectedSubmittedAt?: string;
   expectedKidId?: string;
@@ -813,6 +821,71 @@ export type CompletePinSwitchResult =
       member: MemberRecord | null;
     };
 
+export type { DayRecord, DayRecordItem, DayRecordItemOutcome, DayRecordItemSource };
+
+export interface JobRunRecord {
+  id: string;
+  step: RolloverJobStep;
+  date: LocalDay;
+  ranAt: string;
+}
+
+export interface RecordJobRunInput {
+  step: RolloverJobStep;
+  date: LocalDay;
+  ranAt: string;
+}
+
+export interface RecordJobRunResult {
+  record: JobRunRecord;
+  created: boolean;
+}
+
+export interface WriteDayRecordResult {
+  record: DayRecord;
+  created: boolean;
+}
+
+export interface ListDayRecordsOptions {
+  startDate?: LocalDay;
+  endDate?: LocalDay;
+}
+
+export interface ChargeMissedPenaltyInput {
+  choreId: string;
+  choreName: string;
+  kidId: string;
+  date: LocalDay;
+  penaltyCents: number;
+  at: string;
+}
+
+export interface ChargeMissedPenaltyResult {
+  ledgerEntry: LedgerEntryRecord | null;
+  member: MemberRecord;
+  chargedCents: number;
+  created: boolean;
+}
+
+export interface PayAllowanceInput {
+  kidId: string;
+  date: LocalDay;
+  amountCents: number;
+  at: string;
+}
+
+export interface PayAllowanceResult {
+  ledgerEntry: LedgerEntryRecord | null;
+  member: MemberRecord;
+  paidCents: number;
+  created: boolean;
+}
+
+export interface AdvanceLastRolledOverDateResult {
+  family: FamilyRecord;
+  advanced: boolean;
+}
+
 export interface FamilyStore {
   // Family & live-update revision
   getFamily(): Promise<FamilyRecord | null>;
@@ -934,6 +1007,19 @@ export interface FamilyStore {
   // Transactional rate limiting
   consumeRateLimitAttempt(input: ConsumeRateLimitInput): Promise<RateLimitConsumeResult>;
   resetRateLimit(scope: string, key: string): Promise<void>;
+
+  // Rollover day records, job runs, penalties & allowance
+  getJobRun(step: RolloverJobStep, date: LocalDay): Promise<JobRunRecord | null>;
+  recordJobRunIfAbsent(input: RecordJobRunInput): Promise<RecordJobRunResult>;
+  getDayRecord(kidId: string, date: LocalDay): Promise<DayRecord | null>;
+  listDayRecordsForKid(kidId: string, options?: ListDayRecordsOptions): Promise<DayRecord[]>;
+  writeDayRecordIfAbsent(record: DayRecord): Promise<WriteDayRecordResult>;
+  updateDayRecord(record: DayRecord): Promise<DayRecord>;
+  chargeMissedPenaltyIdempotent(
+    input: ChargeMissedPenaltyInput
+  ): Promise<ChargeMissedPenaltyResult>;
+  payAllowanceIdempotent(input: PayAllowanceInput): Promise<PayAllowanceResult>;
+  advanceLastRolledOverDate(date: LocalDay): Promise<AdvanceLastRolledOverDateResult>;
 
   // JSON export
   exportAllFamilyData(): Promise<FamilyDataExport>;

@@ -1,3 +1,4 @@
+import { parseLocalDay, type LocalDay } from './local-day';
 import { assertCents } from './money';
 import type { MemberRole } from './session-rules';
 
@@ -230,6 +231,19 @@ export function makeVaultPayoutLedgerId(operationId: string): string {
 
 export function makeParentAdjustmentLedgerId(operationId: string): string {
   return `adjustment_${requireNonEmptyId(operationId, 'operationId')}`;
+}
+
+export function makePenaltyLedgerId(choreId: string, kidId: string, date: LocalDay): string {
+  const validChoreId = requireNonEmptyId(choreId, 'choreId');
+  const validKidId = requireNonEmptyId(kidId, 'kidId');
+  const validDate = parseLocalDay(date);
+  return `penalty_${validChoreId}_${validKidId}_${validDate}`;
+}
+
+export function makeAllowanceLedgerId(kidId: string, date: LocalDay): string {
+  const validKidId = requireNonEmptyId(kidId, 'kidId');
+  const validDate = parseLocalDay(date);
+  return `allowance_${validKidId}_${validDate}`;
 }
 
 export function computeKidTotalBalanceCents(

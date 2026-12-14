@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
+import { parseLocalDay } from './local-day';
 import {
   computeCashoutVaultSplit,
   computeKidAvailableCents,
   computeKidTotalBalanceCents,
+  makeAllowanceLedgerId,
   makeCashoutSpendableLedgerId,
   makeCashoutVaultLedgerId,
   makeCompletionLedgerId,
@@ -11,6 +13,7 @@ import {
   makeGoalToGoalTransferLedgerIds,
   makeGoalToVaultTransferLedgerIds,
   makeParentAdjustmentLedgerId,
+  makePenaltyLedgerId,
   makeRequestLedgerId,
   makeVaultPayoutLedgerId,
   makeVaultReleaseInLedgerId,
@@ -49,6 +52,12 @@ describe('ledger idempotency keys and balance calculation (Spec §§3.6, 5.1)', 
     expect(makeVaultReleaseInLedgerId('op-1')).toBe('vault_release_op-1_in');
     expect(makeVaultPayoutLedgerId('op-2')).toBe('vault_payout_op-2');
     expect(makeParentAdjustmentLedgerId('op-3')).toBe('adjustment_op-3');
+    expect(makePenaltyLedgerId('chore-1', 'kid-1', parseLocalDay('2026-06-15'))).toBe(
+      'penalty_chore-1_kid-1_2026-06-15'
+    );
+    expect(makeAllowanceLedgerId('kid-1', parseLocalDay('2026-06-19'))).toBe(
+      'allowance_kid-1_2026-06-19'
+    );
 
     expect(() => makeCompletionLedgerId('  ')).toThrow(RangeError);
     expect(() => makeRequestLedgerId('')).toThrow(RangeError);

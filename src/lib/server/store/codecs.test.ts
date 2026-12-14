@@ -7,11 +7,13 @@ import {
   parseCelebrationRecord,
   parseChoreRecord,
   parseCompletionRecord,
+  parseDayRecord,
   parseDeviceLinkRecord,
   parseFamilyRecord,
   parseGoalRecord,
   serializeGoalRecord,
   parseHabitRecord,
+  parseJobRunRecord,
   parseLedgerEntryRecord,
   parseMemberRecord,
   parseRequestRecord,
@@ -21,9 +23,11 @@ import {
   serializeCelebrationRecord,
   serializeChoreRecord,
   serializeCompletionRecord,
+  serializeDayRecord,
   serializeDeviceLinkRecord,
   serializeFamilyRecord,
   serializeHabitRecord,
+  serializeJobRunRecord,
   serializeLedgerEntryRecord,
   serializeMemberRecord,
   serializeRequestRecord,
@@ -421,6 +425,86 @@ describe('store codecs', () => {
         })
       );
       expect(link.lockedKidId).toBe('k-1');
+    });
+
+    it('round-trips DayRecord, JobRunRecord, and past-day cannotRedo on CompletionRecord', () => {
+      const dayRecord = parseDayRecord(
+        'k-1_2026-06-15',
+        serializeDayRecord({
+          id: 'k-1_2026-06-15',
+          kidId: 'k-1',
+          date: parseLocalDay('2026-06-15'),
+          items: [
+            {
+              source: 'chore',
+              id: 'c-1',
+              name: 'Clean room',
+              outcome: 'missed',
+              rewardCents: 150,
+              penaltyCents: 50
+            },
+            { source: 'habit', id: 'h-1', name: 'Make bed', outcome: 'done' }
+          ],
+          due: 2,
+          done: 1,
+          perfect: false,
+          missedCents: 150
+        })
+      );
+      expect(dayRecord).toEqual({
+        id: 'k-1_2026-06-15',
+        kidId: 'k-1',
+        date: '2026-06-15',
+        items: [
+          {
+            source: 'chore',
+            id: 'c-1',
+            name: 'Clean room',
+            outcome: 'missed',
+            rewardCents: 150,
+            penaltyCents: 50
+          },
+          { source: 'habit', id: 'h-1', name: 'Make bed', outcome: 'done' }
+        ],
+        due: 2,
+        done: 1,
+        perfect: false,
+        missedCents: 150
+      });
+
+      const jobRun = parseJobRunRecord(
+        'allowance_2026-06-16',
+        serializeJobRunRecord({
+          id: 'allowance_2026-06-16',
+          step: 'allowance',
+          date: parseLocalDay('2026-06-16'),
+          ranAt: '2026-06-16T07:00:00.000Z'
+        })
+      );
+      expect(jobRun).toEqual({
+        id: 'allowance_2026-06-16',
+        step: 'allowance',
+        date: '2026-06-16',
+        ranAt: '2026-06-16T07:00:00.000Z'
+      });
+
+      const pastSentBack = parseCompletionRecord(
+        'c-1_k-1_2026-06-15',
+        serializeCompletionRecord({
+          id: 'c-1_k-1_2026-06-15',
+          choreId: 'c-1',
+          kidId: 'k-1',
+          date: parseLocalDay('2026-06-15'),
+          mode: 'each',
+          status: 'sent_back',
+          rewardCents: 100,
+          submittedAt: '2026-06-15T18:00:00.000Z',
+          decidedAt: '2026-06-16T10:00:00.000Z',
+          decidedBy: 'p-1',
+          cannotRedo: true
+        })
+      );
+      expect(pastSentBack.cannotRedo).toBe(true);
     });
   });
 });

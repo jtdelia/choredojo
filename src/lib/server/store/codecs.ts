@@ -6,6 +6,7 @@ import {
   DEFAULT_ACCENT_COLOR,
   DEFAULT_VAULT_PCT,
   isValidBeltId,
+  isValidRolloverJobStep,
   isValidWeekday,
   normalizeEmail,
   parseLocalDay,
@@ -16,10 +17,15 @@ import {
   type ChoreMode,
   type ChoreRepeat,
   type CompletionStatus,
+  type DayRecord,
+  type DayRecordItem,
+  type DayRecordItemOutcome,
+  type DayRecordItemSource,
   type LedgerEntryKind,
   type LedgerPlace,
   type RequestKind,
   type RequestStatus,
+  type RolloverJobStep,
   type SessionKind,
   type Weekday
 } from '$lib/server/domain';
@@ -38,6 +44,7 @@ import {
   type GoalRecord,
   type HabitCheckRecord,
   type HabitRecord,
+  type JobRunRecord,
   type LedgerEntryRecord,
   type MemberAllowance,
   type MemberRecord,
@@ -501,6 +508,9 @@ export function parseCompletionRecord(id: string, data: Record<string, unknown>)
   if (typeof data.reason === 'string' && data.reason !== '') {
     record.reason = data.reason;
   }
+  if (data.cannotRedo === true) {
+    record.cannotRedo = true;
+  }
   return record;
 }
 
@@ -522,6 +532,9 @@ export function serializeCompletionRecord(record: CompletionRecord): Record<stri
   }
   if (record.reason !== undefined) {
     doc.reason = record.reason;
+  }
+  if (record.cannotRedo === true) {
+    doc.cannotRedo = true;
   }
   return doc;
 }
@@ -1069,5 +1082,149 @@ export function serializeDeviceLinkRecord(record: DeviceLinkRecord): Record<stri
     usedAt: record.usedAt,
     createdAt: record.createdAt,
     createdBy: record.createdBy
+  };
+}
+
+function parseDayRecordItem(dayId: string, raw: unknown): DayRecordItem {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new StoreError('invalid_document', `Invalid days/${dayId}: item must be an object.`);
+  }
+  const entry = raw as Record<string, unknown>;
+  const source = entry.source;
+  if (source !== 'chore' && source !== 'habit') {
+    throw new StoreError(
+      'invalid_document',
+      `Invalid days/${dayId}: item "source" must be chore or habit.`
+    );
+  }
+  const outcome = entry.outcome;
+  if (outcome !== 'done' && outcome !== 'missed' && outcome !== 'taken_by_sibling') {
+    throw new StoreError('invalid_document', `Invalid days/${dayId}: invalid item "outcome".`);
+  }
+  if (typeof entry.id !== 'string' || entry.id.trim() === '') {
+    throw new StoreError('invalid_document', `Invalid days/${dayId}: item "id" is required.`);
+  }
+  if (typeof entry.name !== 'string') {
+    throw new StoreError('invalid_document', `Invalid days/${dayId}: item "name" must be string.`);
+  }
+
+  const item: DayRecordItem = {
+    source: source as DayRecordItemSource,
+    id: entry.id,
+    name: entry.name,
+    outcome: outcome as DayRecordItemOutcome
+  };
+  if (typeof entry.rewardCents === 'number' && Number.isSafeInteger(entry.rewardCents)) {
+    item.rewardCents = entry.rewardCents;
+  }
+  if (typeof entry.penaltyCents === 'number' && Number.isSafeInteger(entry.penaltyCents)) {
+    item.penaltyCents = entry.penaltyCents;
+  }
+  return item;
+}
+
+export function parseDayRecord(id: string, data: Record<string, unknown>): DayRecord {
+  let kidId = typeof data.kidId === 'string' && data.kidId.trim() !== '' ? data.kidId : '';
+  let rawDate = typeof data.date === 'string' && data.date.trim() !== '' ? data.date : '';
+
+  if (kidId === '' || rawDate === '') {
+    const match = /^(.+)_(\d{4}-\d{2}-\d{2})$/.exec(id);
+    if (match) {
+      if (kidId === '') kidId = match[1];
+      if (rawDate === '') rawDate = match[2];
+    }
+  }
+  if (kidId === '' || rawDate === '') {
+    throw new StoreError(
+      'invalid_document',
+      `Invalid days/${id}: "kidId" and "date" are required.`
+    );
+  }
+  const date = parseLocalDay(rawDate);
+
+  const items = Array.isArray(data.items)
+    ? data.items.map((item) => parseDayRecordItem(id, item))
+    : [];
+  const due =
+    typeof data.due === 'number' && Number.isInteger(data.due) && data.due >= 0 ? data.due : 0;
+  const done =
+    typeof data.done === 'number' && Number.isInteger(data.done) && data.done >= 0 ? data.done : 0;
+  const perfect = data.perfect === true;
+  const missedCents =
+    typeof data.missedCents === 'number' &&
+    Number.isSafeInteger(data.missedCents) &&
+    data.missedCents >= 0
+      ? data.missedCents
+      : 0;
+
+  return {
+    id,
+    kidId,
+    date,
+    items,
+    due,
+    done,
+    perfect,
+    missedCents
+  };
+}
+
+export function serializeDayRecord(record: DayRecord): Record<string, unknown> {
+  return {
+    kidId: record.kidId,
+    date: record.date,
+    items: record.items.map((item) => {
+      const serialized: Record<string, unknown> = {
+        source: item.source,
+        id: item.id,
+        name: item.name,
+        outcome: item.outcome
+      };
+      if (item.rewardCents !== undefined) {
+        serialized.rewardCents = item.rewardCents;
+      }
+      if (item.penaltyCents !== undefined) {
+        serialized.penaltyCents = item.penaltyCents;
+      }
+      return serialized;
+    }),
+    due: record.due,
+    done: record.done,
+    perfect: record.perfect,
+    missedCents: record.missedCents
+  };
+}
+
+export function parseJobRunRecord(id: string, data: Record<string, unknown>): JobRunRecord {
+  let rawStep: unknown = data.step;
+  let rawDate: unknown = data.date;
+
+  if (!isValidRolloverJobStep(rawStep) || typeof rawDate !== 'string' || rawDate.trim() === '') {
+    const match = /^([a-z]+)_(\d{4}-\d{2}-\d{2})$/.exec(id);
+    if (match) {
+      if (!isValidRolloverJobStep(rawStep)) rawStep = match[1];
+      if (typeof rawDate !== 'string' || rawDate.trim() === '') rawDate = match[2];
+    }
+  }
+  if (!isValidRolloverJobStep(rawStep)) {
+    throw new StoreError('invalid_document', `Invalid jobRuns/${id}: invalid "step".`);
+  }
+  if (typeof rawDate !== 'string' || rawDate.trim() === '') {
+    throw new StoreError('invalid_document', `Invalid jobRuns/${id}: "date" is required.`);
+  }
+
+  return {
+    id,
+    step: rawStep as RolloverJobStep,
+    date: parseLocalDay(rawDate),
+    ranAt: typeof data.ranAt === 'string' ? data.ranAt : ''
+  };
+}
+
+export function serializeJobRunRecord(record: JobRunRecord): Record<string, unknown> {
+  return {
+    step: record.step,
+    date: record.date,
+    ranAt: record.ranAt
   };
 }

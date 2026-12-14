@@ -26,6 +26,21 @@ export {
   type VerifiedParentIdentity,
   type VerifyParentGoogleIdTokenOptions
 } from './google-auth';
+export {
+  createGoogleOidcVerifier,
+  extractBearerToken,
+  GOOGLE_OIDC_CERTS_URL,
+  OidcAuthError,
+  resolveExpectedTickAudiences,
+  schedulerOidcErrorToHttpStatus,
+  type CreateGoogleOidcVerifierOptions,
+  type GoogleJwk,
+  type GoogleJwksResponse,
+  type OidcAuthErrorCode,
+  type ResolveExpectedTickAudiencesInput,
+  type SchedulerOidcVerifier,
+  type VerifiedSchedulerIdentity
+} from './oidc-verifier';
 export { DEFAULT_ARGON2_PIN_PARAMS, hashPin, verifyPin, type Argon2PinParams } from './pin-hash';
 export {
   classifyRoute,

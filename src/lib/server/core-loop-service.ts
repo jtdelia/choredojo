@@ -43,6 +43,7 @@ import {
   type StoreErrorCode,
   type UpdateChorePatch
 } from './store';
+import type { ChorePrefillHabitView } from './habits-service';
 import type {
   FamilyServiceErrorCode,
   FamilyServiceStore,
@@ -126,6 +127,7 @@ export interface ChorePrefillRequestView {
 export interface ParentChoresViewOptions {
   kidFilter?: string;
   fromRequestId?: string;
+  fromHabitId?: string;
 }
 
 export interface ParentChoresView {
@@ -136,6 +138,7 @@ export interface ParentChoresView {
   weekly: ParentChoreItemView[];
   totalCount: number;
   prefillRequest: ChorePrefillRequestView | null;
+  prefillHabit: ChorePrefillHabitView | null;
 }
 
 export type KidHomeChoreStatus = 'due' | 'pending' | 'approved' | 'sent_back' | 'taken_by_sibling';
@@ -605,6 +608,7 @@ export function mapStoreError(
       return createError('setup_already_completed', error.message);
     case 'member_not_found':
     case 'chore_not_found':
+    case 'habit_not_found':
     case 'completion_not_found':
     case 'request_not_found':
       return createError('not_found', error.message);
@@ -614,6 +618,7 @@ export function mapStoreError(
     case 'member_archived':
       return createError('forbidden', error.message);
     case 'chore_not_due':
+    case 'habit_archived':
     case 'completion_already_exists':
     case 'completion_already_claimed':
     case 'completion_not_pending':
@@ -634,6 +639,7 @@ export function mapStoreError(
       return createError('device_link_invalid', error.message);
     case 'session_not_found':
       return createError('unauthenticated', error.message);
+    case 'habit_limit_exceeded':
     case 'invalid_document':
       return createError('validation_error', error.message);
     default:
@@ -907,15 +913,21 @@ export function createCoreLoopMethods(ctx: CoreLoopRuntimeContext): CoreLoopServ
         typeof options.fromRequestId === 'string' && options.fromRequestId.trim().length > 0
           ? options.fromRequestId.trim()
           : null;
+      const fromHabitId =
+        typeof options.fromHabitId === 'string' && options.fromHabitId.trim().length > 0
+          ? options.fromHabitId.trim()
+          : null;
 
       const listMembers = ctx.requireStoreMethod('listMembers');
       const listChores = ctx.requireStoreMethod('listChores');
       const getRequest = fromRequestId ? ctx.requireStoreMethod('getRequest') : null;
+      const getHabit = fromHabitId ? ctx.requireStoreMethod('getHabit') : null;
 
-      const [activeMembers, chores, prefillReqRecord] = await Promise.all([
+      const [activeMembers, chores, prefillReqRecord, prefillHabitRecord] = await Promise.all([
         listMembers({ includeArchived: false }),
         listChores({ includeArchived: false }),
-        fromRequestId && getRequest ? getRequest(fromRequestId) : Promise.resolve(null)
+        fromRequestId && getRequest ? getRequest(fromRequestId) : Promise.resolve(null),
+        fromHabitId && getHabit ? getHabit(fromHabitId) : Promise.resolve(null)
       ]);
 
       const kids = activeMembers
@@ -1011,6 +1023,18 @@ export function createCoreLoopMethods(ctx: CoreLoopRuntimeContext): CoreLoopServ
         }
       }
 
+      let prefillHabit: ChorePrefillHabitView | null = null;
+      if (prefillHabitRecord !== null && prefillHabitRecord.archivedAt === undefined) {
+        const habitKid = kidFilter ? (kidById.get(kidFilter) ?? null) : null;
+        prefillHabit = {
+          id: prefillHabitRecord.id,
+          name: prefillHabitRecord.name,
+          icon: prefillHabitRecord.icon,
+          kidId: habitKid?.id ?? null,
+          kidName: habitKid?.name ?? null
+        };
+      }
+
       return {
         today,
         kidFilter,
@@ -1018,7 +1042,8 @@ export function createCoreLoopMethods(ctx: CoreLoopRuntimeContext): CoreLoopServ
         daily,
         weekly,
         totalCount: daily.length + weekly.length,
-        prefillRequest
+        prefillRequest,
+        prefillHabit
       };
     },
 

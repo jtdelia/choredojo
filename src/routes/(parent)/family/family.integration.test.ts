@@ -663,4 +663,143 @@ describe('/family server load and actions (integration)', () => {
       expect(archivedRes.status).toBe(409);
     }
   });
+
+  it('configures per-Kid allowance via updateAllowance action and enforces validation and authorization', async () => {
+    const { service } = createHarness();
+    const { setup } = await seedFamily(service);
+    const kidId = setup.kids[0].id;
+
+    // Initially Off in /family load
+    const initialLoad = await load({
+      locals: { familyService: service, session: setup.session }
+    } as Parameters<typeof load>[0]);
+    const initialRiley = initialLoad?.activeMembers.find((m: MemberView) => m.id === kidId);
+    expect(initialRiley?.allowance).toEqual({ cents: 0 });
+    expect('payday' in (initialRiley?.allowance ?? {})).toBe(false);
+
+    // Parent enables $5.00 every Friday (weekday 5)
+    const enableReq = makeActionEvent({
+      service,
+      session: setup.session,
+      fields: { kidId, enabled: 'true', amount: '5.00', payday: '5' }
+    });
+    const enableRes = await actions.updateAllowance(enableReq.event);
+    expect(isActionFailure(enableRes)).toBe(false);
+    expect(enableRes).toMatchObject({
+      action: 'updateAllowance',
+      success: true,
+      memberId: kidId,
+      allowance: { cents: 500, payday: 5 }
+    });
+    if (enableRes && !isActionFailure(enableRes) && 'message' in enableRes) {
+      expect(enableRes.message).toContain('$5.00 every Friday');
+    }
+
+    // Load reflects updated allowance
+    const loadAfterEnable = await load({
+      locals: { familyService: service, session: setup.session }
+    } as Parameters<typeof load>[0]);
+    expect(
+      loadAfterEnable?.activeMembers.find((m: MemberView) => m.id === kidId)?.allowance
+    ).toEqual({ cents: 500, payday: 5 });
+
+    // Parent updates to $10.25 every Monday (weekday 1)
+    const updateReq = makeActionEvent({
+      service,
+      session: setup.session,
+      fields: { kidId, enabled: 'true', amount: '10.25', payday: '1' }
+    });
+    const updateRes = await actions.updateAllowance(updateReq.event);
+    expect(isActionFailure(updateRes)).toBe(false);
+    expect(updateRes).toMatchObject({
+      action: 'updateAllowance',
+      success: true,
+      memberId: kidId,
+      allowance: { cents: 1025, payday: 1 }
+    });
+
+    // Parent turns Allowance Off
+    const offReq = makeActionEvent({
+      service,
+      session: setup.session,
+      fields: { kidId, enabled: 'false' }
+    });
+    const offRes = await actions.updateAllowance(offReq.event);
+    expect(isActionFailure(offRes)).toBe(false);
+    expect(offRes).toMatchObject({
+      action: 'updateAllowance',
+      success: true,
+      memberId: kidId,
+      allowance: { cents: 0 }
+    });
+
+    const loadAfterOff = await load({
+      locals: { familyService: service, session: setup.session }
+    } as Parameters<typeof load>[0]);
+    const rileyAfterOff = loadAfterOff?.activeMembers.find((m: MemberView) => m.id === kidId);
+    expect(rileyAfterOff?.allowance).toEqual({ cents: 0 });
+    expect('payday' in (rileyAfterOff?.allowance ?? {})).toBe(false);
+
+    // Validation errors -> 400
+    for (const badFields of [
+      { kidId, enabled: 'maybe', amount: '5.00', payday: '5' },
+      { kidId, enabled: 'true', amount: '0', payday: '5' },
+      { kidId, enabled: 'true', amount: '-5.00', payday: '5' },
+      { kidId, enabled: 'true', amount: '1000.01', payday: '5' },
+      { kidId, enabled: 'true', amount: '5.123', payday: '5' },
+      { kidId, enabled: 'true', amount: '5.00', payday: '' },
+      { kidId, enabled: 'true', amount: '5.00', payday: '7' },
+      { kidId: setup.parent.id, enabled: 'true', amount: '5.00', payday: '5' }
+    ]) {
+      const badReq = makeActionEvent({
+        service,
+        session: setup.session,
+        fields: badFields
+      });
+      const badRes = await actions.updateAllowance(badReq.event);
+      expect(isActionFailure(badRes)).toBe(true);
+      if (isActionFailure(badRes)) {
+        expect(badRes.status).toBe(400);
+      }
+    }
+
+    // Unauthenticated -> 401
+    const unauthReq = makeActionEvent({
+      service,
+      session: null,
+      fields: { kidId, enabled: 'true', amount: '5.00', payday: '5' }
+    });
+    const unauthRes = await actions.updateAllowance(unauthReq.event);
+    expect(isActionFailure(unauthRes)).toBe(true);
+    if (isActionFailure(unauthRes)) {
+      expect(unauthRes.status).toBe(401);
+    }
+
+    // Kid session -> 403
+    const link = await service.createDeviceLinkCode(setup.session, { lockedKidId: kidId });
+    const kidDevice = await service.redeemDeviceLinkCode(link.code);
+    const kidReq = makeActionEvent({
+      service,
+      session: kidDevice.session,
+      fields: { kidId, enabled: 'true', amount: '5.00', payday: '5' }
+    });
+    const kidRes = await actions.updateAllowance(kidReq.event);
+    expect(isActionFailure(kidRes)).toBe(true);
+    if (isActionFailure(kidRes)) {
+      expect(kidRes.status).toBe(403);
+    }
+
+    // Archived kid -> 409
+    await service.archiveKid(setup.session, kidId);
+    const archivedReq = makeActionEvent({
+      service,
+      session: setup.session,
+      fields: { kidId, enabled: 'true', amount: '5.00', payday: '5' }
+    });
+    const archivedRes = await actions.updateAllowance(archivedReq.event);
+    expect(isActionFailure(archivedRes)).toBe(true);
+    if (isActionFailure(archivedRes)) {
+      expect(archivedRes.status).toBe(409);
+    }
+  });
 });

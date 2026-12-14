@@ -1996,4 +1996,168 @@ describe('Family service', () => {
       expect(redeemed.session.activeMemberId).toBe(riley.id);
     });
   });
+
+  describe('per-Kid Allowance settings', () => {
+    it('lets Parents enable, update, and turn Off a Kid allowance, bumping rev and round-tripping via exportFamilyData', async () => {
+      const { service, parentSession, riley, sam } = await setupSampleFamily();
+
+      const initialRev = (await service.getRevision()).rev;
+      const initialSettings = await service.getFamilySettings(parentSession);
+      const initialRiley = initialSettings.activeMembers.find((m) => m.id === riley.id);
+      expect(initialRiley?.allowance).toEqual({ cents: 0 });
+      expect('payday' in (initialRiley?.allowance ?? {})).toBe(false);
+
+      // Enable $5.00 every Friday (weekday 5)
+      const enabled = await service.updateKidAllowance(parentSession, riley.id, {
+        cents: 500,
+        payday: 5
+      });
+      expect(enabled.allowance).toEqual({ cents: 500, payday: 5 });
+      expect((await service.getRevision()).rev).toBe(initialRev + 1);
+
+      const settingsAfterEnable = await service.getFamilySettings(parentSession);
+      expect(settingsAfterEnable.activeMembers.find((m) => m.id === riley.id)?.allowance).toEqual({
+        cents: 500,
+        payday: 5
+      });
+      expect(settingsAfterEnable.activeMembers.find((m) => m.id === sam.id)?.allowance).toEqual({
+        cents: 0
+      });
+
+      // Round-trip through sanitized JSON export
+      const exportedAfterEnable = JSON.parse(
+        JSON.stringify(await service.exportFamilyData(parentSession))
+      ) as {
+        members: Array<{ id: string; allowance: { cents: number; payday?: number } }>;
+      };
+      expect(exportedAfterEnable.members.find((m) => m.id === riley.id)?.allowance).toEqual({
+        cents: 500,
+        payday: 5
+      });
+
+      // Update to $12.50 every Sunday (weekday 0)
+      const updated = await service.updateKidAllowance(parentSession, riley.id, {
+        cents: 1250,
+        payday: 0
+      });
+      expect(updated.allowance).toEqual({ cents: 1250, payday: 0 });
+      expect((await service.getRevision()).rev).toBe(initialRev + 2);
+
+      // Disable (Off)
+      const disabled = await service.updateKidAllowance(parentSession, riley.id, {
+        cents: 0
+      });
+      expect(disabled.allowance).toEqual({ cents: 0 });
+      expect('payday' in disabled.allowance).toBe(false);
+      expect((await service.getRevision()).rev).toBe(initialRev + 3);
+
+      const settingsAfterOff = await service.getFamilySettings(parentSession);
+      const rileyAfterOff = settingsAfterOff.activeMembers.find((m) => m.id === riley.id);
+      expect(rileyAfterOff?.allowance).toEqual({ cents: 0 });
+      expect('payday' in (rileyAfterOff?.allowance ?? {})).toBe(false);
+
+      const exportedAfterOff = JSON.parse(
+        JSON.stringify(await service.exportFamilyData(parentSession))
+      ) as {
+        members: Array<{ id: string; allowance: { cents: number; payday?: number } }>;
+      };
+      const exportedRileyOff = exportedAfterOff.members.find((m) => m.id === riley.id);
+      expect(exportedRileyOff?.allowance).toEqual({ cents: 0 });
+      expect('payday' in (exportedRileyOff?.allowance ?? {})).toBe(false);
+    });
+
+    it('rejects invalid amounts, missing or invalid payday, and invalid or archived targets', async () => {
+      const { service, parentSession, parent, riley } = await setupSampleFamily();
+
+      // Empty kidId
+      await expect(
+        service.updateKidAllowance(parentSession, '   ', { cents: 500, payday: 5 })
+      ).rejects.toMatchObject({ name: 'FamilyServiceError', code: 'validation_error' });
+
+      // Negative, non-integer, NaN, and excessive cents
+      for (const badCents of [-1, -500, 12.5, Number.NaN, 100_001, 10_000_000]) {
+        await expect(
+          service.updateKidAllowance(parentSession, riley.id, { cents: badCents, payday: 5 })
+        ).rejects.toMatchObject({ name: 'FamilyServiceError', code: 'validation_error' });
+      }
+
+      // Enabling (cents > 0) without payday
+      await expect(
+        service.updateKidAllowance(parentSession, riley.id, { cents: 500 })
+      ).rejects.toMatchObject({ name: 'FamilyServiceError', code: 'validation_error' });
+      await expect(
+        service.updateKidAllowance(parentSession, riley.id, { cents: 500, payday: null })
+      ).rejects.toMatchObject({ name: 'FamilyServiceError', code: 'validation_error' });
+
+      // Invalid weekday values
+      for (const badDay of [-1, 7, 2.5, Number.NaN, '5' as unknown as number]) {
+        await expect(
+          service.updateKidAllowance(parentSession, riley.id, {
+            cents: 500,
+            payday: badDay as never
+          })
+        ).rejects.toMatchObject({ name: 'FamilyServiceError', code: 'validation_error' });
+      }
+      await expect(
+        service.updateKidAllowance(parentSession, riley.id, {
+          cents: 0,
+          payday: 7 as never
+        })
+      ).rejects.toMatchObject({ name: 'FamilyServiceError', code: 'validation_error' });
+
+      // Non-existent member -> not_found
+      await expect(
+        service.updateKidAllowance(parentSession, 'missing-kid', { cents: 500, payday: 5 })
+      ).rejects.toMatchObject({ name: 'FamilyServiceError', code: 'not_found' });
+
+      // Parent target -> validation_error
+      await expect(
+        service.updateKidAllowance(parentSession, parent.id, { cents: 500, payday: 5 })
+      ).rejects.toMatchObject({ name: 'FamilyServiceError', code: 'validation_error' });
+
+      // Archived kid -> conflict
+      await service.archiveKid(parentSession, riley.id);
+      await expect(
+        service.updateKidAllowance(parentSession, riley.id, { cents: 500, payday: 5 })
+      ).rejects.toMatchObject({ name: 'FamilyServiceError', code: 'conflict' });
+    });
+
+    it('enforces Parent-only role access and rejects Kid and locked-board sessions', async () => {
+      const { service, parentSession, parent, riley } = await setupSampleFamily();
+
+      // Unauthenticated -> unauthenticated
+      await expect(
+        service.updateKidAllowance(null, riley.id, { cents: 500, payday: 5 })
+      ).rejects.toMatchObject({ name: 'FamilyServiceError', code: 'unauthenticated' });
+
+      // Kid device session -> forbidden
+      const { code } = await service.createDeviceLinkCode(parentSession, {
+        lockedKidId: riley.id
+      });
+      const kidDevice = await service.redeemDeviceLinkCode(code);
+      await expect(
+        service.updateKidAllowance(kidDevice.session, riley.id, { cents: 500, payday: 5 })
+      ).rejects.toMatchObject({ name: 'FamilyServiceError', code: 'forbidden' });
+
+      // Parent currently switched to Kid view -> forbidden
+      const parentAsKid = await service.switchProfile(parentSession, riley.id);
+      await expect(
+        service.updateKidAllowance(parentAsKid, riley.id, { cents: 500, payday: 5 })
+      ).rejects.toMatchObject({ name: 'FamilyServiceError', code: 'forbidden' });
+
+      // Locked Family board -> forbidden, unlocked Family board -> allowed
+      const parentBack = await service.switchProfile(parentAsKid, parent.id);
+      const board = await service.markDeviceAsFamilyBoard(parentBack);
+      await expect(
+        service.updateKidAllowance(board.session, riley.id, { cents: 500, payday: 5 })
+      ).rejects.toMatchObject({ name: 'FamilyServiceError', code: 'forbidden' });
+
+      const unlockedBoard = await service.switchProfile(board.session, parent.id, '1234');
+      const updated = await service.updateKidAllowance(unlockedBoard, riley.id, {
+        cents: 750,
+        payday: 1
+      });
+      expect(updated.allowance).toEqual({ cents: 750, payday: 1 });
+    });
+  });
 });

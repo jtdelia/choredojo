@@ -1,3 +1,11 @@
+export {
+  ALLOWANCE_MAX_CENTS,
+  ALLOWANCE_MIN_POSITIVE_CENTS,
+  isValidWeekday,
+  validateAllowanceInput,
+  type AllowanceInput,
+  type ValidatedAllowance
+} from './allowance';
 export { isParentEmailAllowed, normalizeEmail, parseParentEmails } from './allowlist';
 export {
   ACCENT_COLOR_IDS,

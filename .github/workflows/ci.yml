@@ -232,20 +232,22 @@ jobs:
           WARMUP_MS="$(( $(date +%s%3N) - WARMUP_START_MS ))"
           echo "Firestore emulator gRPC warmup: ${WARMUP_MS} ms"
 
-          START_MS="$(date +%s%3N)"
-          CID="$(docker run -d --network host \
+          CID="$(docker create --network host \
             -e PORT=8088 \
             -e FIRESTORE_EMULATOR_HOST=127.0.0.1:8080 \
             -e METADATA_SERVER_DETECTION=none \
             -e GCLOUD_PROJECT=demo-choredojo \
             choredojo:ci)"
-          DOCKER_RUN_MS="$(( $(date +%s%3N) - START_MS ))"
 
           cleanup() {
             docker rm -f "$CID" >/dev/null 2>&1 || true
             rm -f "$HEALTHZ_FILE" "$HOME_FILE"
           }
           trap cleanup EXIT
+
+          START_MS="$(date +%s%3N)"
+          docker start "$CID" >/dev/null
+          DOCKER_START_MS="$(( $(date +%s%3N) - START_MS ))"
 
           HEALTHZ_STATUS="000"
           for ((i = 1; i <= 500; i++)); do
@@ -261,10 +263,13 @@ jobs:
             sleep 0.02
           done
           END_MS="$(date +%s%3N)"
-          COLD_START_MS="$((END_MS - START_MS))"
+          STARTED_AT_ISO="$(docker inspect --format '{{.State.StartedAt}}' "$CID")"
+          STARTED_AT_MS="$(node -e 'console.log(Date.parse(process.argv[1]))' "$STARTED_AT_ISO")"
+          COLD_START_MS="$((END_MS - STARTED_AT_MS))"
+          TOTAL_START_MS="$((END_MS - START_MS))"
 
           HEALTHZ_BODY="$(cat "$HEALTHZ_FILE")"
-          echo "Healthy /healthz response: HTTP ${HEALTHZ_STATUS} ${HEALTHZ_BODY} (cold start: ${COLD_START_MS} ms, docker run: ${DOCKER_RUN_MS} ms)"
+          echo "Healthy /healthz response: HTTP ${HEALTHZ_STATUS} ${HEALTHZ_BODY} (container cold start: ${COLD_START_MS} ms, total from docker start: ${TOTAL_START_MS} ms, docker start: ${DOCKER_START_MS} ms)"
           if [ "$HEALTHZ_STATUS" != "200" ]; then
             docker logs "$CID" || true
             echo "::error::Expected HTTP 200 from /healthz with Firestore emulator, got ${HEALTHZ_STATUS}"

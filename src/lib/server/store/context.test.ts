@@ -51,7 +51,7 @@ describe('store context helpers', () => {
 
   it('computes exclusive upper bounds for prefix range queries', () => {
     expect(prefixUpperBound('kid1_')).toBe('kid1`');
-    expect(prefixUpperBound('abc')).toBe('abd');
+    expect(prefixUpperBound('ab1')).toBe('ab2');
   });
 
   it('parses an existing family snapshot or throws family_not_found', () => {

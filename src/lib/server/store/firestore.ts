@@ -10,6 +10,10 @@ function getRuntimeAdminApp(env: NodeJS.ProcessEnv = process.env): App {
     return existing;
   }
 
+  if (env.FIRESTORE_EMULATOR_HOST && !env.METADATA_SERVER_DETECTION) {
+    env.METADATA_SERVER_DETECTION = 'none';
+  }
+
   const projectId = env.GOOGLE_CLOUD_PROJECT?.trim() || env.GCLOUD_PROJECT?.trim();
   return projectId
     ? initializeApp({ projectId }, RUNTIME_ADMIN_APP_NAME)

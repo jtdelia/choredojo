@@ -153,6 +153,7 @@ jobs:
           CID="$(docker run -d --network host \
             -e PORT=8089 \
             -e FIRESTORE_EMULATOR_HOST=127.0.0.1:1 \
+            -e METADATA_SERVER_DETECTION=none \
             -e GCLOUD_PROJECT=demo-choredojo \
             choredojo:ci)"
           cleanup() {
@@ -220,6 +221,7 @@ jobs:
           CID="$(docker run -d --network host \
             -e PORT=8088 \
             -e FIRESTORE_EMULATOR_HOST=127.0.0.1:8080 \
+            -e METADATA_SERVER_DETECTION=none \
             -e GCLOUD_PROJECT=demo-choredojo \
             choredojo:ci)"
 

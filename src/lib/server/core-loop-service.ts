@@ -2,11 +2,12 @@ import {
   assertCents,
   COMPLETION_REASON_MAX_LENGTH,
   compareLocalDays,
+  computeBeltProgressInfo,
   computeKidChoreDayState,
   computeKidTotalBalanceCents,
   computeNextAssignmentUpdate,
-  DEFAULT_BELT_LADDER,
   isChoreDueOnDay,
+  isEarningLedgerEntry,
   makeCompletionId,
   reconcileFamilyLedgers as reconcileLedgersDomain,
   REQUEST_AMOUNT_MAX_CENTS,
@@ -21,7 +22,6 @@ import {
   type ChoreMode,
   type ChoreRepeat,
   type Clock,
-  type LedgerEntryKind,
   type LedgerReconciliationResult,
   type LocalDay,
   type RequestKind,
@@ -43,6 +43,8 @@ import {
   type StoreErrorCode,
   type UpdateChorePatch
 } from './store';
+import type { ChorePrefillHabitView } from './habits-service';
+import { safeErrorCode } from './http-errors';
 import type {
   FamilyServiceErrorCode,
   FamilyServiceStore,
@@ -126,6 +128,7 @@ export interface ChorePrefillRequestView {
 export interface ParentChoresViewOptions {
   kidFilter?: string;
   fromRequestId?: string;
+  fromHabitId?: string;
 }
 
 export interface ParentChoresView {
@@ -136,6 +139,7 @@ export interface ParentChoresView {
   weekly: ParentChoreItemView[];
   totalCount: number;
   prefillRequest: ChorePrefillRequestView | null;
+  prefillHabit: ChorePrefillHabitView | null;
 }
 
 export type KidHomeChoreStatus = 'due' | 'pending' | 'approved' | 'sent_back' | 'taken_by_sibling';
@@ -311,6 +315,18 @@ export interface ApprovalRequestItemView {
   createdAt: string;
 }
 
+export interface ApprovalCashoutItemView {
+  id: string;
+  kidId: string;
+  kidName: string;
+  kidAvatar: string;
+  kidColor: AccentColorId;
+  amountCents: number;
+  vaultShareCents: number;
+  kidCashCents: number;
+  createdAt: string;
+}
+
 export interface ApprovalsQueueViewOptions {
   kidFilter?: string;
 }
@@ -321,7 +337,7 @@ export interface ApprovalsQueueView {
   kids: KidSummary[];
   completions: ApprovalCompletionItemView[];
   requests: ApprovalRequestItemView[];
-  cashouts: readonly never[];
+  cashouts: ApprovalCashoutItemView[];
   filteredCount: number;
   filteredCompletionsTotalCents: number;
   totalPendingCount: number;
@@ -362,6 +378,18 @@ export interface CoreLoopRuntimeContext {
     now: Date
   ) => Promise<ParentAccessContext | null>;
   toMemberView: (record: MemberRecord, now: Date) => MemberView;
+  onChoreChecked?: (event: {
+    kid: MemberRecord;
+    completion: CompletionRecord;
+    family: FamilyRecord;
+    now: Date;
+  }) => Promise<void>;
+  onKidEarnedMoney?: (event: { kid?: MemberRecord; kidId: string; now: Date }) => Promise<void>;
+  onPastDayCompletionSentBack?: (event: {
+    kidId: string;
+    date: LocalDay;
+    now: Date;
+  }) => Promise<void>;
 }
 
 export interface CoreLoopServiceMethods {
@@ -494,50 +522,22 @@ function toKidSummary(member: MemberRecord): KidSummary {
   };
 }
 
-function isTodayEarningEntry(entry: LedgerEntryRecord): boolean {
-  const kind: LedgerEntryKind = entry.kind;
-  switch (kind) {
-    case 'chore_reward':
-    case 'request_reward':
-    case 'allowance':
-      return entry.amountCents > 0;
-    case 'parent_adjustment':
-      return entry.amountCents > 0;
-    case 'cashout':
-    case 'vault_deposit':
-    case 'vault_release':
-    case 'vault_payout':
-    case 'goal_deposit':
-    case 'goal_transfer_in':
-    case 'goal_transfer_out':
-    case 'goal_payout':
-    case 'penalty':
-      return false;
-    default:
-      return assertNever(kind);
-  }
-}
-
 function buildBeltTile(
   belt: BeltId,
   perfectDays: number,
   ladder: readonly BeltStep[]
 ): KidHomeBeltTileView {
-  const effectiveLadder = ladder.length > 0 ? ladder : DEFAULT_BELT_LADDER;
-  const foundIndex = effectiveLadder.findIndex((step) => step.id === belt);
-  const currentIndex = foundIndex >= 0 ? foundIndex : 0;
-  const currentStep = effectiveLadder[currentIndex];
-  const nextStep = effectiveLadder[currentIndex + 1] ?? null;
+  const info = computeBeltProgressInfo(belt, perfectDays, ladder);
 
   return {
-    belt: currentStep.id,
-    beltName: currentStep.name,
-    perfectDays,
-    currentBeltMinDays: currentStep.minPerfectDays,
-    nextBelt: nextStep ? nextStep.id : null,
-    nextBeltName: nextStep ? nextStep.name : null,
-    nextBeltDays: nextStep ? nextStep.minPerfectDays : null,
-    daysToNextBelt: nextStep ? Math.max(0, nextStep.minPerfectDays - perfectDays) : 0
+    belt: info.belt,
+    beltName: info.beltName,
+    perfectDays: info.perfectDays,
+    currentBeltMinDays: info.currentBeltMinDays,
+    nextBelt: info.nextBelt,
+    nextBeltName: info.nextBeltName,
+    nextBeltDays: info.nextBeltMinDays,
+    daysToNextBelt: info.daysToNextBelt
   };
 }
 
@@ -549,11 +549,15 @@ function selectNearestGoal(goals: readonly GoalRecord[]): KidHomeNearestGoalView
     }
     const remaining = Math.max(0, goal.targetCents - goal.balanceCents);
     const ratio = Math.min(1, Math.max(0, goal.balanceCents / goal.targetCents));
-    if (
+    const isCloser =
       best === null ||
       ratio > best.ratio ||
-      (ratio === best.ratio && remaining < best.remaining)
-    ) {
+      (ratio === best.ratio && remaining < best.remaining) ||
+      (ratio === best.ratio &&
+        remaining === best.remaining &&
+        (goal.name.localeCompare(best.goal.name, 'en-US') < 0 ||
+          (goal.name === best.goal.name && goal.id.localeCompare(best.goal.id) < 0)));
+    if (isCloser) {
       best = { goal, ratio, remaining };
     }
   }
@@ -605,22 +609,37 @@ export function mapStoreError(
       return createError('setup_already_completed', error.message);
     case 'member_not_found':
     case 'chore_not_found':
+    case 'habit_not_found':
     case 'completion_not_found':
     case 'request_not_found':
+    case 'goal_not_found':
+    case 'cashout_not_found':
       return createError('not_found', error.message);
     case 'chore_not_assigned':
+    case 'habit_not_assigned':
     case 'completion_not_owner':
     case 'request_not_owner':
+    case 'goal_not_owner':
     case 'member_archived':
       return createError('forbidden', error.message);
     case 'chore_not_due':
+    case 'habit_archived':
     case 'completion_already_exists':
     case 'completion_already_claimed':
     case 'completion_not_pending':
     case 'completion_stale':
+    case 'completion_cannot_redo':
     case 'request_not_pending':
     case 'request_wrong_kind':
+    case 'goal_archived':
+    case 'goal_already_reached':
+    case 'insufficient_goal_balance':
+    case 'goal_empty':
+    case 'insufficient_available':
+    case 'cashout_not_pending':
     case 'ledger_entry_already_exists':
+    case 'insufficient_vault_balance':
+    case 'negative_balance_not_allowed':
     case 'member_not_kid':
     case 'member_not_archived':
     case 'member_email_conflict':
@@ -632,6 +651,12 @@ export function mapStoreError(
       return createError('device_link_invalid', error.message);
     case 'session_not_found':
       return createError('unauthenticated', error.message);
+    case 'goal_target_below_balance':
+    case 'goal_same_target':
+    case 'goal_different_kid':
+    case 'cashout_below_minimum':
+    case 'cashout_exceeds_available':
+    case 'habit_limit_exceeded':
     case 'invalid_document':
       return createError('validation_error', error.message);
     default:
@@ -905,15 +930,21 @@ export function createCoreLoopMethods(ctx: CoreLoopRuntimeContext): CoreLoopServ
         typeof options.fromRequestId === 'string' && options.fromRequestId.trim().length > 0
           ? options.fromRequestId.trim()
           : null;
+      const fromHabitId =
+        typeof options.fromHabitId === 'string' && options.fromHabitId.trim().length > 0
+          ? options.fromHabitId.trim()
+          : null;
 
       const listMembers = ctx.requireStoreMethod('listMembers');
       const listChores = ctx.requireStoreMethod('listChores');
       const getRequest = fromRequestId ? ctx.requireStoreMethod('getRequest') : null;
+      const getHabit = fromHabitId ? ctx.requireStoreMethod('getHabit') : null;
 
-      const [activeMembers, chores, prefillReqRecord] = await Promise.all([
+      const [activeMembers, chores, prefillReqRecord, prefillHabitRecord] = await Promise.all([
         listMembers({ includeArchived: false }),
         listChores({ includeArchived: false }),
-        fromRequestId && getRequest ? getRequest(fromRequestId) : Promise.resolve(null)
+        fromRequestId && getRequest ? getRequest(fromRequestId) : Promise.resolve(null),
+        fromHabitId && getHabit ? getHabit(fromHabitId) : Promise.resolve(null)
       ]);
 
       const kids = activeMembers
@@ -1009,6 +1040,18 @@ export function createCoreLoopMethods(ctx: CoreLoopRuntimeContext): CoreLoopServ
         }
       }
 
+      let prefillHabit: ChorePrefillHabitView | null = null;
+      if (prefillHabitRecord !== null && prefillHabitRecord.archivedAt === undefined) {
+        const habitKid = kidFilter ? (kidById.get(kidFilter) ?? null) : null;
+        prefillHabit = {
+          id: prefillHabitRecord.id,
+          name: prefillHabitRecord.name,
+          icon: prefillHabitRecord.icon,
+          kidId: habitKid?.id ?? null,
+          kidName: habitKid?.name ?? null
+        };
+      }
+
       return {
         today,
         kidFilter,
@@ -1016,7 +1059,8 @@ export function createCoreLoopMethods(ctx: CoreLoopRuntimeContext): CoreLoopServ
         daily,
         weekly,
         totalCount: daily.length + weekly.length,
-        prefillRequest
+        prefillRequest,
+        prefillHabit
       };
     },
 
@@ -1025,12 +1069,13 @@ export function createCoreLoopMethods(ctx: CoreLoopRuntimeContext): CoreLoopServ
       choreId: string
     ): Promise<CompletionRecord> {
       const now = ctx.clock.now();
-      const { kid, today } = await ctx.requireActiveKidAccess(session, now);
+      const { kid, family, today } = await ctx.requireActiveKidAccess(session, now);
       const validChoreId = requireNonEmptyId(choreId, 'Chore ID', ctx.createError);
 
       const submitCompletion = ctx.requireStoreMethod('submitCompletion');
+      let completion: CompletionRecord;
       try {
-        return await submitCompletion({
+        completion = await submitCompletion({
           choreId: validChoreId,
           kidId: kid.id,
           date: today,
@@ -1039,6 +1084,20 @@ export function createCoreLoopMethods(ctx: CoreLoopRuntimeContext): CoreLoopServ
       } catch (error) {
         throw mapStoreError(error, ctx.createError);
       }
+
+      if (ctx.onChoreChecked) {
+        try {
+          await ctx.onChoreChecked({ kid, completion, family, now });
+        } catch (error) {
+          console.error('Post-commit chore check badge evaluation failed', {
+            kidId: kid.id,
+            completionId: completion.id,
+            code: safeErrorCode(error)
+          });
+        }
+      }
+
+      return completion;
     },
 
     async undoCompletion(
@@ -1071,22 +1130,36 @@ export function createCoreLoopMethods(ctx: CoreLoopRuntimeContext): CoreLoopServ
       const expectation = normalizeCompletionVersionExpectation(options, ctx.createError);
 
       const approveCompletion = ctx.requireStoreMethod('approveCompletion');
+      let result;
       try {
-        const result = await approveCompletion({
+        result = await approveCompletion({
           completionId: validCompletionId,
           decidedBy: actor.id,
           decidedAt: now.toISOString(),
           ...expectation
         });
-        return {
-          completion: result.completion,
-          ledgerEntry: result.ledgerEntry,
-          celebration: result.celebration,
-          member: ctx.toMemberView(result.member, now)
-        };
       } catch (error) {
         throw mapStoreError(error, ctx.createError);
       }
+
+      if (ctx.onKidEarnedMoney) {
+        try {
+          await ctx.onKidEarnedMoney({ kid: result.member, kidId: result.member.id, now });
+        } catch (error) {
+          console.error('Post-commit completion approval badge evaluation failed', {
+            kidId: result.member.id,
+            completionId: result.completion.id,
+            code: safeErrorCode(error)
+          });
+        }
+      }
+
+      return {
+        completion: result.completion,
+        ledgerEntry: result.ledgerEntry,
+        celebration: result.celebration,
+        member: ctx.toMemberView(result.member, now)
+      };
     },
 
     async sendBackCompletion(
@@ -1096,9 +1169,10 @@ export function createCoreLoopMethods(ctx: CoreLoopRuntimeContext): CoreLoopServ
       options?: CompletionVersionExpectation
     ): Promise<CompletionRecord> {
       const now = ctx.clock.now();
-      const { actor } = await ctx.requireParentAccess(session, now);
+      const { actor, family } = await ctx.requireParentAccess(session, now);
       const validCompletionId = requireNonEmptyId(completionId, 'Completion ID', ctx.createError);
       const expectation = normalizeCompletionVersionExpectation(options, ctx.createError);
+      const today = toLocalDay(now, family.timezone);
 
       let normalizedReason: string | undefined;
       if (reason !== undefined) {
@@ -1118,17 +1192,29 @@ export function createCoreLoopMethods(ctx: CoreLoopRuntimeContext): CoreLoopServ
       }
 
       const sendBackCompletion = ctx.requireStoreMethod('sendBackCompletion');
+      let updated: CompletionRecord;
       try {
-        return await sendBackCompletion({
+        updated = await sendBackCompletion({
           completionId: validCompletionId,
           decidedBy: actor.id,
           decidedAt: now.toISOString(),
+          today,
           reason: normalizedReason,
           ...expectation
         });
       } catch (error) {
         throw mapStoreError(error, ctx.createError);
       }
+
+      if (compareLocalDays(updated.date, today) < 0 && ctx.onPastDayCompletionSentBack) {
+        await ctx.onPastDayCompletionSentBack({
+          kidId: updated.kidId,
+          date: updated.date,
+          now
+        });
+      }
+
+      return updated;
     },
 
     async approveAllCompletions(
@@ -1184,6 +1270,7 @@ export function createCoreLoopMethods(ctx: CoreLoopRuntimeContext): CoreLoopServ
 
       const decidedAt = now.toISOString();
       const completionIds: string[] = [];
+      const approvedKids = new Map<string, MemberRecord>();
       let totalCents = 0;
 
       for (const target of targets) {
@@ -1197,6 +1284,7 @@ export function createCoreLoopMethods(ctx: CoreLoopRuntimeContext): CoreLoopServ
           });
           completionIds.push(result.completion.id);
           totalCents += result.completion.rewardCents;
+          approvedKids.set(result.member.id, result.member);
         } catch (error) {
           if (
             error instanceof StoreError &&
@@ -1208,6 +1296,19 @@ export function createCoreLoopMethods(ctx: CoreLoopRuntimeContext): CoreLoopServ
             continue;
           }
           throw mapStoreError(error, ctx.createError);
+        }
+      }
+
+      if (ctx.onKidEarnedMoney) {
+        for (const member of approvedKids.values()) {
+          try {
+            await ctx.onKidEarnedMoney({ kid: member, kidId: member.id, now });
+          } catch (error) {
+            console.error('Post-commit approve-all badge evaluation failed', {
+              kidId: member.id,
+              code: safeErrorCode(error)
+            });
+          }
         }
       }
 
@@ -1297,22 +1398,36 @@ export function createCoreLoopMethods(ctx: CoreLoopRuntimeContext): CoreLoopServ
       }
 
       const approveDidRequest = ctx.requireStoreMethod('approveDidRequest');
+      let result;
       try {
-        const result = await approveDidRequest({
+        result = await approveDidRequest({
           requestId: validRequestId,
           decidedBy: actor.id,
           decidedAt: now.toISOString(),
           approvedAmountCents: amountCents
         });
-        return {
-          request: result.request,
-          ledgerEntry: result.ledgerEntry,
-          celebration: result.celebration,
-          member: ctx.toMemberView(result.member, now)
-        };
       } catch (error) {
         throw mapStoreError(error, ctx.createError);
       }
+
+      if (ctx.onKidEarnedMoney) {
+        try {
+          await ctx.onKidEarnedMoney({ kid: result.member, kidId: result.member.id, now });
+        } catch (error) {
+          console.error('Post-commit request approval badge evaluation failed', {
+            kidId: result.member.id,
+            requestId: result.request.id,
+            code: safeErrorCode(error)
+          });
+        }
+      }
+
+      return {
+        request: result.request,
+        ledgerEntry: result.ledgerEntry,
+        celebration: result.celebration,
+        member: ctx.toMemberView(result.member, now)
+      };
     },
 
     async convertWantRequestToChore(
@@ -1399,17 +1514,19 @@ export function createCoreLoopMethods(ctx: CoreLoopRuntimeContext): CoreLoopServ
 
       const listPendingCompletions = ctx.requireStoreMethod('listPendingCompletions');
       const listPendingRequests = ctx.requireStoreMethod('listPendingRequests');
+      const listCashouts = ctx.requireStoreMethod('listCashouts');
 
-      const [completions, requests] = await Promise.all([
+      const [completions, requests, cashouts] = await Promise.all([
         listPendingCompletions(),
-        listPendingRequests()
+        listPendingRequests(),
+        listCashouts({ status: 'pending' })
       ]);
 
       return {
-        total: completions.length + requests.length,
+        total: completions.length + requests.length + cashouts.length,
         completions: completions.length,
         requests: requests.length,
-        cashouts: 0
+        cashouts: cashouts.length
       };
     },
 
@@ -1426,13 +1543,16 @@ export function createCoreLoopMethods(ctx: CoreLoopRuntimeContext): CoreLoopServ
       const listChores = ctx.requireStoreMethod('listChores');
       const listPendingCompletions = ctx.requireStoreMethod('listPendingCompletions');
       const listPendingRequests = ctx.requireStoreMethod('listPendingRequests');
+      const listCashouts = ctx.requireStoreMethod('listCashouts');
 
-      const [allMembers, allChores, allPendingCompletions, allPendingRequests] = await Promise.all([
-        listMembers({ includeArchived: true }),
-        listChores({ includeArchived: true }),
-        listPendingCompletions(),
-        listPendingRequests()
-      ]);
+      const [allMembers, allChores, allPendingCompletions, allPendingRequests, allPendingCashouts] =
+        await Promise.all([
+          listMembers({ includeArchived: true }),
+          listChores({ includeArchived: true }),
+          listPendingCompletions(),
+          listPendingRequests(),
+          listCashouts({ status: 'pending' })
+        ]);
 
       const kids = allMembers
         .filter((member) => member.role === 'kid' && member.archivedAt === undefined)
@@ -1451,6 +1571,13 @@ export function createCoreLoopMethods(ctx: CoreLoopRuntimeContext): CoreLoopServ
         kidFilter !== null
           ? allPendingRequests.filter((item) => item.kidId === kidFilter)
           : allPendingRequests;
+      const filteredCashouts = (
+        kidFilter !== null
+          ? allPendingCashouts.filter((item) => item.kidId === kidFilter)
+          : allPendingCashouts
+      )
+        .slice()
+        .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
 
       let filteredCompletionsTotalCents = 0;
       const completions: ApprovalCompletionItemView[] = filteredCompletions.map((comp) => {
@@ -1489,16 +1616,32 @@ export function createCoreLoopMethods(ctx: CoreLoopRuntimeContext): CoreLoopServ
         };
       });
 
+      const cashouts: ApprovalCashoutItemView[] = filteredCashouts.map((co) => {
+        const kid = memberById.get(co.kidId);
+        return {
+          id: co.id,
+          kidId: co.kidId,
+          kidName: kid?.name ?? 'Kid',
+          kidAvatar: kid?.avatar ?? '?',
+          kidColor: kid?.color ?? 'ocean',
+          amountCents: co.amountCents,
+          vaultShareCents: co.vaultShareCents,
+          kidCashCents: Math.max(0, co.amountCents - co.vaultShareCents),
+          createdAt: co.createdAt
+        };
+      });
+
       return {
         today,
         kidFilter,
         kids,
         completions,
         requests,
-        cashouts: [],
-        filteredCount: completions.length + requests.length,
+        cashouts,
+        filteredCount: completions.length + requests.length + cashouts.length,
         filteredCompletionsTotalCents,
-        totalPendingCount: allPendingCompletions.length + allPendingRequests.length
+        totalPendingCount:
+          allPendingCompletions.length + allPendingRequests.length + allPendingCashouts.length
       };
     },
 
@@ -1574,6 +1717,8 @@ export function createCoreLoopMethods(ctx: CoreLoopRuntimeContext): CoreLoopServ
       const listLedgerEntries = ctx.requireStoreMethod('listLedgerEntries');
       const listGoals = ctx.requireStoreMethod('listGoals');
       const listHabits = kid.habitIds.length > 0 ? ctx.requireStoreMethod('listHabits') : null;
+      const listHabitChecksForKidInRange =
+        kid.habitIds.length > 0 ? ctx.requireStoreMethod('listHabitChecksForKidInRange') : null;
       const listUnseenCelebrationsForKid = kid.celebrationsOn
         ? ctx.requireStoreMethod('listUnseenCelebrationsForKid')
         : null;
@@ -1585,6 +1730,7 @@ export function createCoreLoopMethods(ctx: CoreLoopRuntimeContext): CoreLoopServ
         ledgerEntries,
         activeGoals,
         allHabits,
+        todayHabitChecks,
         unseenCelebrations
       ] = await Promise.all([
         listChores({ includeArchived: true }),
@@ -1593,6 +1739,9 @@ export function createCoreLoopMethods(ctx: CoreLoopRuntimeContext): CoreLoopServ
         listLedgerEntries({ kidId: kid.id }),
         listGoals({ kidId: kid.id, includeArchived: false }),
         listHabits ? listHabits() : Promise.resolve([]),
+        listHabitChecksForKidInRange
+          ? listHabitChecksForKidInRange(kid.id, today, today)
+          : Promise.resolve([]),
         listUnseenCelebrationsForKid
           ? listUnseenCelebrationsForKid(kid.id)
           : Promise.resolve([] as CelebrationRecord[])
@@ -1779,7 +1928,7 @@ export function createCoreLoopMethods(ctx: CoreLoopRuntimeContext): CoreLoopServ
 
       let todayEarnedCents = 0;
       for (const entry of ledgerEntries) {
-        if (!isTodayEarningEntry(entry)) {
+        if (!isEarningLedgerEntry(entry)) {
           continue;
         }
         const entryDay = toLocalDay(new Date(entry.at), family.timezone);
@@ -1793,15 +1942,21 @@ export function createCoreLoopMethods(ctx: CoreLoopRuntimeContext): CoreLoopServ
           .filter((habit) => habit.archivedAt === undefined)
           .map((habit) => [habit.id, habit])
       );
+      const checkedHabitIds = new Set(todayHabitChecks.map((check) => check.habitId));
       const habits: KidHomeHabitItemView[] = [];
       for (const habitId of kid.habitIds) {
         const habit = habitById.get(habitId);
         if (habit) {
+          const checked = checkedHabitIds.has(habit.id);
+          dueCount += 1;
+          if (checked) {
+            doneCount += 1;
+          }
           habits.push({
             id: habit.id,
             name: habit.name,
             icon: habit.icon,
-            checked: false
+            checked
           });
         }
       }

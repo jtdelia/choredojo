@@ -24,6 +24,7 @@
   const navItems = [
     { href: '/manage/approve', label: 'Approve' },
     { href: '/manage/chores', label: 'Chores' },
+    { href: '/manage/habits', label: 'Habits' },
     { href: '/family', label: 'Family' }
   ] as const;
 
@@ -85,7 +86,7 @@
   }
 </script>
 
-<div class="flex min-h-dvh flex-col bg-canvas text-ink">
+<div data-typography="neutral" class="flex min-h-dvh flex-col bg-canvas font-sans text-ink">
   <header class="sticky top-0 z-30 border-b border-border bg-surface/95 backdrop-blur">
     <div class="mx-auto flex w-full max-w-4xl items-center justify-between gap-3 px-4 py-3">
       <div class="min-w-0">
@@ -215,7 +216,7 @@
     aria-label="Parent mobile navigation"
     class="fixed inset-x-0 bottom-0 z-30 border-t border-border bg-surface/95 backdrop-blur sm:hidden"
   >
-    <div class="mx-auto grid max-w-[480px] grid-cols-3 gap-1 px-2 py-1.5">
+    <div class="mx-auto grid max-w-[480px] grid-cols-4 gap-1 px-2 py-1.5">
       {#each navItems as item (item.href)}
         {@const active = isActiveNav(item.href)}
         {@const showBadge = item.href === '/manage/approve' && pendingApprovalsCount > 0}

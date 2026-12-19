@@ -223,5 +223,41 @@ export const actions: Actions = {
     } catch (err) {
       return handleActionError('rejectRequest', err, { requestId });
     }
+  },
+
+  approveCashout: async ({ request, locals }) => {
+    const formData = await request.formData();
+    const cashoutId = readStringField(formData, 'cashoutId').trim();
+    const familyService = locals.familyService ?? getFamilyService();
+
+    try {
+      const result = await familyService.approveCashout(locals.session, cashoutId);
+      return {
+        action: 'approveCashout' as const,
+        success: true as const,
+        cashoutId: result.cashout.id,
+        message: 'Approved cash-out.'
+      };
+    } catch (err) {
+      return handleActionError('approveCashout', err, { cashoutId });
+    }
+  },
+
+  denyCashout: async ({ request, locals }) => {
+    const formData = await request.formData();
+    const cashoutId = readStringField(formData, 'cashoutId').trim();
+    const familyService = locals.familyService ?? getFamilyService();
+
+    try {
+      const denied = await familyService.denyCashout(locals.session, cashoutId);
+      return {
+        action: 'denyCashout' as const,
+        success: true as const,
+        cashoutId: denied.id,
+        message: 'Denied cash-out.'
+      };
+    } catch (err) {
+      return handleActionError('denyCashout', err, { cashoutId });
+    }
   }
 };

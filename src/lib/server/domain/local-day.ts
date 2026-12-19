@@ -12,6 +12,7 @@ export const DEFAULT_TIMEZONE = 'UTC';
 
 const LOCAL_DAY_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/;
 const formatterCache = new Map<string, Intl.DateTimeFormat>();
+const hourFormatterCache = new Map<string, Intl.DateTimeFormat>();
 
 function getDayFormatter(timezone: string): Intl.DateTimeFormat {
   const cached = formatterCache.get(timezone);
@@ -26,6 +27,21 @@ function getDayFormatter(timezone: string): Intl.DateTimeFormat {
     day: '2-digit'
   });
   formatterCache.set(timezone, formatter);
+  return formatter;
+}
+
+function getHourFormatter(timezone: string): Intl.DateTimeFormat {
+  const cached = hourFormatterCache.get(timezone);
+  if (cached) {
+    return cached;
+  }
+
+  const formatter = new Intl.DateTimeFormat('en-US-u-ca-gregory-nu-latn', {
+    timeZone: timezone,
+    hour: '2-digit',
+    hourCycle: 'h23'
+  });
+  hourFormatterCache.set(timezone, formatter);
   return formatter;
 }
 
@@ -147,4 +163,28 @@ export function getLocalDayWeekday(day: LocalDay): Weekday {
   const utcDate = new Date(0);
   utcDate.setUTCFullYear(parts.year, parts.month - 1, parts.day);
   return utcDate.getUTCDay() as Weekday;
+}
+
+/**
+ * Returns the 24-hour local hour (0..23) of an instant in the given IANA timezone,
+ * handling DST transitions and midnight normalization cleanly.
+ */
+export function getLocalHour(instant: Date, timezone: string): number {
+  if (!(instant instanceof Date) || Number.isNaN(instant.getTime())) {
+    throw new RangeError('Instant must be a valid Date.');
+  }
+  assertValidTimeZone(timezone);
+
+  const formatter = getHourFormatter(timezone);
+  const parts = formatter.formatToParts(instant);
+  for (const part of parts) {
+    if (part.type === 'hour') {
+      const parsed = Number.parseInt(part.value, 10);
+      if (Number.isSafeInteger(parsed)) {
+        return parsed === 24 ? 0 : parsed;
+      }
+    }
+  }
+
+  throw new RangeError(`Unable to determine local hour for timezone "${timezone}".`);
 }

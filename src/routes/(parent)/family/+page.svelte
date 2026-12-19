@@ -4,16 +4,23 @@
   import type { Pathname } from '$app/types';
   import { Button, Separator } from 'bits-ui';
   import { SvelteMap } from 'svelte/reactivity';
+  import AllowanceDialog from '$lib/components/family/AllowanceDialog.svelte';
   import DeleteArchivedKidDialog from '$lib/components/family/DeleteArchivedKidDialog.svelte';
   import {
     BELT_META,
     describeDeviceSession,
+    formatAllowanceSummary,
+    formatMoneyRulesSummary,
     formatPinStatus,
     formatTimestampInTimezone,
+    type FamilyGoalView,
     type FamilyMemberView
   } from '$lib/components/family/family-helpers';
+  import GoalsManageDialog from '$lib/components/family/GoalsManageDialog.svelte';
   import MemberFormDialog from '$lib/components/family/MemberFormDialog.svelte';
+  import MoneyRulesDialog from '$lib/components/family/MoneyRulesDialog.svelte';
   import MemberAvatar from '$lib/components/MemberAvatar.svelte';
+  import { formatUsdCents } from '$lib/components/ui';
   import type { ActionData, PageData } from './$types';
 
   let { data, form }: { data: PageData; form: ActionData } = $props();
@@ -24,6 +31,15 @@
 
   let deleteDialogOpen = $state(false);
   let deletingKid = $state<FamilyMemberView | null>(null);
+
+  let allowanceDialogOpen = $state(false);
+  let allowanceKid = $state<FamilyMemberView | null>(null);
+
+  let moneyDialogOpen = $state(false);
+  let moneyKidId = $state<string | null>(null);
+
+  let goalsDialogOpen = $state(false);
+  let goalsKidId = $state<string | null>(null);
 
   let bannerMessage = $state<string | null>(null);
   let bannerTone = $state<'success' | 'danger'>('success');
@@ -57,6 +73,25 @@
   let togglingCelebrationsMemberId = $state<string | null>(null);
 
   const activeKids = $derived(data.activeMembers.filter((member) => member.role === 'kid'));
+  const moneyKid = $derived(
+    moneyKidId ? (activeKids.find((kid) => kid.id === moneyKidId) ?? null) : null
+  );
+  const goalsKid = $derived(
+    goalsKidId ? (activeKids.find((kid) => kid.id === goalsKidId) ?? null) : null
+  );
+  const activeGoalsByKidId = $derived.by(() => {
+    const map = new SvelteMap<string, FamilyGoalView[]>();
+    for (const goal of data.activeGoals) {
+      const list = map.get(goal.kidId);
+      if (list) {
+        list.push(goal);
+      } else {
+        map.set(goal.kidId, [goal]);
+      }
+    }
+    return map;
+  });
+  const selectedKidGoals = $derived(goalsKid ? (activeGoalsByKidId.get(goalsKid.id) ?? []) : []);
 
   const membersById = $derived.by(() => {
     const map = new SvelteMap<string, { name: string; role: 'parent' | 'kid' }>();
@@ -124,6 +159,21 @@
   function openDeleteArchivedKid(kid: FamilyMemberView): void {
     deletingKid = kid;
     deleteDialogOpen = true;
+  }
+
+  function openEditAllowance(kid: FamilyMemberView): void {
+    allowanceKid = kid;
+    allowanceDialogOpen = true;
+  }
+
+  function openMoneyRules(kid: FamilyMemberView): void {
+    moneyKidId = kid.id;
+    moneyDialogOpen = true;
+  }
+
+  function openGoalsManage(kid: FamilyMemberView): void {
+    goalsKidId = kid.id;
+    goalsDialogOpen = true;
   }
 
   function showSuccessBanner(message: string): void {
@@ -206,7 +256,7 @@
       <div>
         <h2 id="family-members-heading" class="text-lg font-bold text-ink">Members</h2>
         <p class="mt-0.5 text-sm text-ink-secondary">
-          Edit profiles, reset locked PINs, or add and archive kids.
+          Edit profiles, configure weekly allowances, reset locked PINs, or add and archive kids.
         </p>
       </div>
 
@@ -247,11 +297,69 @@
                 <p class="truncate text-xs text-ink-muted">{member.email}</p>
               {/if}
 
-              <p
-                class={`inline-flex max-w-full rounded-lg px-2.5 py-1 text-xs font-medium ${badgeClassForTone(pinStatus.tone)}`}
-              >
-                {pinStatus.label}
-              </p>
+              <div class="flex flex-wrap items-center gap-1.5">
+                <p
+                  class={`inline-flex max-w-full rounded-lg px-2.5 py-1 text-xs font-medium ${badgeClassForTone(pinStatus.tone)}`}
+                >
+                  {pinStatus.label}
+                </p>
+
+                {#if member.role === 'kid'}
+                  {@const allowanceLabel = formatAllowanceSummary(member.allowance)}
+                  <p
+                    data-testid={`member-allowance-${member.id}`}
+                    class={`inline-flex max-w-full items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium tabular-nums ${
+                      member.allowance.cents > 0 && member.allowance.payday !== undefined
+                        ? 'bg-accent-soft text-accent-strong'
+                        : 'bg-surface-subtle text-ink-secondary'
+                    }`}
+                  >
+                    <span>Allowance:</span>
+                    <span class="font-semibold">{allowanceLabel}</span>
+                  </p>
+
+                  <p
+                    data-testid={`member-balances-${member.id}`}
+                    class={`inline-flex max-w-full items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium tabular-nums ${
+                      member.spendableCents < 0
+                        ? 'bg-status-danger-soft text-status-danger'
+                        : 'bg-surface-subtle text-ink-secondary'
+                    }`}
+                  >
+                    <span>
+                      Spendable <strong class="font-semibold"
+                        >{formatUsdCents(member.spendableCents)}</strong
+                      >
+                    </span>
+                    <span aria-hidden="true">·</span>
+                    <span>
+                      Vault <strong class="font-semibold"
+                        >{formatUsdCents(member.vaultCents)}</strong
+                      >
+                    </span>
+                  </p>
+
+                  <p
+                    data-testid={`member-money-rules-${member.id}`}
+                    class="inline-flex max-w-full items-center rounded-lg bg-surface-subtle px-2.5 py-1 text-xs font-medium text-ink-secondary tabular-nums"
+                  >
+                    {formatMoneyRulesSummary(member)}
+                  </p>
+
+                  {@const kidGoals = activeGoalsByKidId.get(member.id) ?? []}
+                  {#if kidGoals.length > 0}
+                    {@const kidGoalsTotal = kidGoals.reduce((sum, g) => sum + g.balanceCents, 0)}
+                    <p
+                      data-testid={`member-goals-summary-${member.id}`}
+                      class="inline-flex max-w-full items-center gap-1 rounded-lg bg-surface-subtle px-2.5 py-1 text-xs font-medium text-ink-secondary tabular-nums"
+                    >
+                      <span>{kidGoals.length} {kidGoals.length === 1 ? 'goal' : 'goals'}</span>
+                      <span aria-hidden="true">·</span>
+                      <strong class="font-semibold">{formatUsdCents(kidGoalsTotal)}</strong>
+                    </p>
+                  {/if}
+                {/if}
+              </div>
             </div>
           </div>
 
@@ -302,6 +410,33 @@
                   </span>
                 </button>
               </form>
+
+              <button
+                type="button"
+                onclick={() => openEditAllowance(member)}
+                aria-label={`Allowance for ${member.name}`}
+                class="inline-flex min-h-[44px] items-center justify-center rounded-xl border border-border-strong bg-surface px-3.5 py-2 text-sm font-semibold text-ink transition-colors hover:bg-surface-subtle focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+              >
+                Allowance
+              </button>
+
+              <button
+                type="button"
+                onclick={() => openMoneyRules(member)}
+                aria-label={`Money & Vault for ${member.name}`}
+                class="inline-flex min-h-[44px] items-center justify-center rounded-xl border border-border-strong bg-surface px-3.5 py-2 text-sm font-semibold text-ink transition-colors hover:bg-surface-subtle focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+              >
+                Money &amp; Vault
+              </button>
+
+              <button
+                type="button"
+                onclick={() => openGoalsManage(member)}
+                aria-label={`Goals for ${member.name}`}
+                class="inline-flex min-h-[44px] items-center justify-center rounded-xl border border-border-strong bg-surface px-3.5 py-2 text-sm font-semibold text-ink transition-colors hover:bg-surface-subtle focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+              >
+                Goals
+              </button>
             {/if}
 
             <button
@@ -804,4 +939,15 @@
   bind:open={deleteDialogOpen}
   kid={deletingKid}
   onDeleted={showSuccessBanner}
+/>
+
+<AllowanceDialog bind:open={allowanceDialogOpen} kid={allowanceKid} onSaved={showSuccessBanner} />
+
+<MoneyRulesDialog bind:open={moneyDialogOpen} kid={moneyKid} onSaved={showSuccessBanner} />
+
+<GoalsManageDialog
+  bind:open={goalsDialogOpen}
+  kid={goalsKid}
+  goals={selectedKidGoals}
+  onSaved={showSuccessBanner}
 />

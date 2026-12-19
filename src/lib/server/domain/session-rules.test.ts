@@ -8,6 +8,7 @@ import {
   DEVICE_LINK_CODE_LENGTH,
   DEVICE_LINK_TTL_MS,
   evaluateProfileSwitch,
+  isBoardKidIdle,
   isBoardParentIdle,
   isSessionExpired,
   SESSION_TTL_DAYS,
@@ -48,6 +49,16 @@ describe('session constants and expiry rules', () => {
     expect(isBoardParentIdle(unlockedAt, new Date('2026-06-15T12:05:00.000Z'))).toBe(true);
     expect(isBoardParentIdle(null, new Date('2026-06-15T12:00:01.000Z'))).toBe(true);
     expect(isBoardParentIdle(undefined, new Date('2026-06-15T12:00:01.000Z'))).toBe(true);
+  });
+
+  it('enforces the 2-minute idle lock for Kids on a Family board', () => {
+    const lastSeenAt = '2026-06-15T12:00:00.000Z';
+
+    expect(isBoardKidIdle(lastSeenAt, new Date('2026-06-15T12:01:59.999Z'))).toBe(false);
+    expect(isBoardKidIdle(lastSeenAt, new Date('2026-06-15T12:02:00.000Z'))).toBe(true);
+    expect(isBoardKidIdle(null, new Date('2026-06-15T12:00:01.000Z'))).toBe(true);
+    expect(isBoardKidIdle(undefined, new Date('2026-06-15T12:00:01.000Z'))).toBe(true);
+    expect(isBoardKidIdle('not-a-date', new Date('2026-06-15T12:00:01.000Z'))).toBe(true);
   });
 });
 

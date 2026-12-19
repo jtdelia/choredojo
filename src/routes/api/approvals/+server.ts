@@ -208,6 +208,34 @@ export const POST: RequestHandler = async ({ request, locals }) => {
         );
       }
 
+      case 'approveCashout': {
+        const result = await familyService.approveCashout(locals.session, payload.cashoutId);
+        return json(
+          {
+            ok: true,
+            action: payload.action,
+            cashout: result.cashout,
+            kidCashCents: result.kidCashCents,
+            spendableLedgerEntry: result.spendableLedgerEntry,
+            vaultLedgerEntry: result.vaultLedgerEntry,
+            member: result.member
+          },
+          { status: 200, headers: NO_STORE_HEADERS }
+        );
+      }
+
+      case 'denyCashout': {
+        const denied = await familyService.denyCashout(locals.session, payload.cashoutId);
+        return json(
+          {
+            ok: true,
+            action: payload.action,
+            cashout: denied
+          },
+          { status: 200, headers: NO_STORE_HEADERS }
+        );
+      }
+
       default:
         return assertNever(payload);
     }

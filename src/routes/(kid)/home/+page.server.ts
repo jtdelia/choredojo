@@ -11,6 +11,7 @@ import type { Actions, PageServerLoad } from './$types';
 type KidHomeActionName =
   | 'checkChore'
   | 'undoCompletion'
+  | 'toggleHabit'
   | 'createRequest'
   | 'cancelRequest'
   | 'toggleCelebrations'
@@ -147,6 +148,32 @@ export const actions: Actions = {
       };
     } catch (err) {
       return handleActionError('undoCompletion', err, { completionId });
+    }
+  },
+
+  toggleHabit: async ({ request, locals }) => {
+    const formData = await request.formData();
+    const habitId = readStringField(formData, 'habitId').trim();
+    const checked = parseBooleanField(readStringField(formData, 'checked'));
+    if (checked === null) {
+      return fail(400, {
+        action: 'toggleHabit' as const,
+        success: false as const,
+        error: 'Habit checked state must be on or off.',
+        habitId
+      });
+    }
+
+    const familyService = locals.familyService ?? getFamilyService();
+    try {
+      const habitCheck = await familyService.toggleKidHabitCheck(locals.session, habitId, checked);
+      return {
+        action: 'toggleHabit' as const,
+        success: true as const,
+        habitCheck
+      };
+    } catch (err) {
+      return handleActionError('toggleHabit', err, { habitId });
     }
   },
 

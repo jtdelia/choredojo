@@ -1,7 +1,17 @@
-import { BOARD_IDLE_RETURN_MS } from './board-idle-timeout';
-export { BOARD_IDLE_RETURN_MS } from './board-idle-timeout';
+import {
+  BOARD_IDLE_RETURN_MS,
+  BOARD_PARENT_IDLE_TIMEOUT_MS,
+  boardIdleTimeoutMs
+} from './board-idle-timeout';
+
+export { BOARD_IDLE_RETURN_MS, BOARD_PARENT_IDLE_TIMEOUT_MS, boardIdleTimeoutMs };
+export const BOARD_PARENT_IDLE_RETURN_MS = BOARD_PARENT_IDLE_TIMEOUT_MS;
 export const BOARD_IDLE_RETRY_INITIAL_MS = 5 * 1000;
 export const BOARD_ACTIVITY_REFRESH_MS = 60 * 1000;
+
+export function getBoardIdleTimeoutMs(isParentUnlocked: boolean): number {
+  return boardIdleTimeoutMs(isParentUnlocked);
+}
 
 export interface BoardIdleTargetLike {
   addEventListener(type: string, listener: () => void, options?: AddEventListenerOptions): void;

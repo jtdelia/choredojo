@@ -19,6 +19,9 @@ const CONFIG_ENV_KEYS = [
   'GOOGLE_OAUTH_CLIENT_ID',
   'GOOGLE_OAUTH_CLIENT_SECRET',
   'TZ_DEFAULT',
+  'BACKUP_BUCKET',
+  'BACKUP_RETENTION_DAYS',
+  'TICK_AUDIENCE',
   'BILLING_ACCOUNT_ID',
   'MONTHLY_BUDGET_USD',
   'DRY_RUN',
@@ -84,7 +87,7 @@ afterEach(() => {
 });
 
 describe('scripts/deploy.sh --dry-run', () => {
-  it('plans all Phase 0 and Phase 1 GCP commands with valid minimal config', () => {
+  it('plans all Phase 0, Phase 1, and Phase 4 GCP commands with valid minimal config', () => {
     const res = runDeploy({
       envContent: 'GCP_PROJECT_ID=my-family-dojo\n'
     });
@@ -96,12 +99,14 @@ describe('scripts/deploy.sh --dry-run', () => {
       'artifactregistry.googleapis.com',
       'billingbudgets.googleapis.com',
       'cloudresourcemanager.googleapis.com',
+      'cloudscheduler.googleapis.com',
       'firebase.googleapis.com',
       'firebaserules.googleapis.com',
       'firestore.googleapis.com',
       'iam.googleapis.com',
       'identitytoolkit.googleapis.com',
-      'run.googleapis.com'
+      'run.googleapis.com',
+      'storage.googleapis.com'
     ]) {
       expect(res.stdout).toContain(api);
     }
@@ -135,6 +140,12 @@ describe('scripts/deploy.sh --dry-run', () => {
       '--member=serviceAccount:choredojo-runtime@my-family-dojo.iam.gserviceaccount.com'
     );
     expect(res.stdout).toContain('--role=roles/datastore.user');
+
+    expect(res.stdout).toContain('gcloud iam service-accounts create choredojo-scheduler');
+    expect(res.stdout).toContain(
+      '--member=serviceAccount:choredojo-scheduler@my-family-dojo.iam.gserviceaccount.com'
+    );
+    expect(res.stdout).toContain('--role=roles/datastore.importExportAdmin');
 
     expect(res.stdout).toContain('gcloud run deploy choredojo');
     expect(res.stdout).toContain('--region=us-west1');
@@ -171,6 +182,52 @@ describe('scripts/deploy.sh --dry-run', () => {
     expect(res.stdout).toContain('localhost');
     expect(res.stdout).toContain('<cloud-run-hostname>');
 
+    expect(res.stdout).toContain(
+      'gcloud storage buckets create gs://my-family-dojo-choredojo-backups'
+    );
+    expect(res.stdout).toContain('--default-storage-class=STANDARD');
+    expect(res.stdout).toContain('--uniform-bucket-level-access');
+    expect(res.stdout).toContain('--public-access-prevention');
+    expect(res.stdout).toContain(
+      'gcloud storage buckets update gs://my-family-dojo-choredojo-backups'
+    );
+    expect(res.stdout).toContain('--lifecycle-file=');
+    expect(res.stdout).toContain(
+      'gcloud storage buckets add-iam-policy-binding gs://my-family-dojo-choredojo-backups'
+    );
+    expect(res.stdout).toContain('--role=roles/storage.objectAdmin');
+
+    expect(res.stdout).toContain('gcloud scheduler jobs create http choredojo-tick');
+    expect(res.stdout).toContain("'--schedule=0 * * * *'");
+    expect(res.stdout).toContain('--time-zone=UTC');
+    expect(res.stdout).toContain("'--uri=https://<cloud-run-hostname>/internal/tick'");
+    expect(res.stdout).toContain('--http-method=POST');
+    expect(res.stdout).toContain(
+      '--oidc-service-account-email=choredojo-scheduler@my-family-dojo.iam.gserviceaccount.com'
+    );
+    expect(res.stdout).toContain(
+      "'--oidc-token-audience=https://<cloud-run-hostname>/internal/tick'"
+    );
+
+    expect(res.stdout).toContain('gcloud scheduler jobs create http choredojo-backup');
+    expect(res.stdout).toContain("'--schedule=0 3 * * *'");
+    expect(res.stdout).toContain(
+      "'--uri=https://firestore.googleapis.com/v1/projects/my-family-dojo/databases/(default):exportDocuments'"
+    );
+    expect(res.stdout).toContain('--headers=Content-Type=application/json');
+    expect(res.stdout).toContain(
+      '\'--message-body={"outputUriPrefix":"gs://my-family-dojo-choredojo-backups/nightly"}\''
+    );
+    expect(res.stdout).toContain(
+      '--oauth-service-account-email=choredojo-scheduler@my-family-dojo.iam.gserviceaccount.com'
+    );
+    expect(res.stdout).toContain(
+      '--oauth-token-scope=https://www.googleapis.com/auth/cloud-platform'
+    );
+
+    const schedulerJobMatches = res.stdout.match(/gcloud scheduler jobs create http /g) ?? [];
+    expect(schedulerJobMatches).toHaveLength(2);
+
     expect(res.stdout).not.toContain('gcloud billing budgets create');
     expect(res.stdout).toContain('/healthz');
   });
@@ -186,13 +243,16 @@ describe('scripts/deploy.sh --dry-run', () => {
     expect(res.stdout).toContain('gcloud run deploy choredojo');
   });
 
-  it('parses .env.example cleanly with GCP_PROJECT_ID override and documents Phase 1 auth variables', () => {
+  it('parses .env.example cleanly with GCP_PROJECT_ID override and documents Phase 1 auth and Phase 4 backup/scheduler variables', () => {
     const envExamplePath = path.join(REPO_ROOT, '.env.example');
     const envExample = readFileSync(envExamplePath, 'utf8');
 
     expect(envExample).toContain('PARENT_EMAILS=');
     expect(envExample).toContain('GOOGLE_OAUTH_CLIENT_ID=');
     expect(envExample).toContain('GOOGLE_OAUTH_CLIENT_SECRET=');
+    expect(envExample).toContain('BACKUP_BUCKET=');
+    expect(envExample).toContain('BACKUP_RETENTION_DAYS=');
+    expect(envExample).toContain('TICK_AUDIENCE=');
 
     const res = runDeploy({
       envFilePath: envExamplePath,
@@ -201,6 +261,11 @@ describe('scripts/deploy.sh --dry-run', () => {
 
     expect(res.status, res.stderr).toBe(0);
     expect(res.stdout).toContain('gcloud run deploy choredojo');
+    expect(res.stdout).toContain(
+      'gcloud storage buckets create gs://my-family-dojo-choredojo-backups'
+    );
+    expect(res.stdout).toContain('gcloud scheduler jobs create http choredojo-tick');
+    expect(res.stdout).toContain('gcloud scheduler jobs create http choredojo-backup');
   });
 
   it('uses IMAGE override when provided', () => {
@@ -229,8 +294,52 @@ describe('scripts/deploy.sh --dry-run', () => {
 
     expect(res.status, res.stderr).toBe(0);
     expect(res.stdout).toContain(
-      '--set-env-vars=^|^NODE_ENV=production|GOOGLE_CLOUD_PROJECT=my-family-dojo|PARENT_EMAILS=parent1@example.com,parent2@example.com|TZ_DEFAULT=America/Los_Angeles|PUBLIC_FIREBASE_API_KEY=<firebase-api-key>|PUBLIC_FIREBASE_AUTH_DOMAIN=my-family-dojo.firebaseapp.com|PUBLIC_FIREBASE_PROJECT_ID=my-family-dojo|PUBLIC_FIREBASE_APP_ID=<firebase-app-id>'
+      '--set-env-vars=^|^NODE_ENV=production|GOOGLE_CLOUD_PROJECT=my-family-dojo|PARENT_EMAILS=parent1@example.com,parent2@example.com|TZ_DEFAULT=America/Los_Angeles|PUBLIC_FIREBASE_API_KEY=<firebase-api-key>|PUBLIC_FIREBASE_AUTH_DOMAIN=my-family-dojo.firebaseapp.com|PUBLIC_FIREBASE_PROJECT_ID=my-family-dojo|PUBLIC_FIREBASE_APP_ID=<firebase-app-id>|SCHEDULER_SERVICE_ACCOUNT_EMAIL=choredojo-scheduler@my-family-dojo.iam.gserviceaccount.com'
     );
+    expect(res.stdout).toContain(
+      'gcloud run services update choredojo --project=my-family-dojo --region=us-west1'
+    );
+    expect(res.stdout).toContain('TICK_AUDIENCE=https://<cloud-run-hostname>/internal/tick');
+  });
+
+  it('passes optional TICK_AUDIENCE to both Cloud Run and the hourly tick job when configured', () => {
+    const res = runDeploy({
+      envContent: [
+        'GCP_PROJECT_ID=my-family-dojo',
+        'TICK_AUDIENCE=https://chores.example.com/internal/tick'
+      ].join('\n')
+    });
+
+    expect(res.status, res.stderr).toBe(0);
+    expect(res.stdout).toContain(
+      'SCHEDULER_SERVICE_ACCOUNT_EMAIL=choredojo-scheduler@my-family-dojo.iam.gserviceaccount.com|TICK_AUDIENCE=https://chores.example.com/internal/tick'
+    );
+    expect(res.stdout).not.toContain('gcloud run services update choredojo');
+    expect(res.stdout).toContain('--oidc-token-audience=https://chores.example.com/internal/tick');
+  });
+
+  it('supports custom BACKUP_BUCKET and BACKUP_RETENTION_DAYS overrides', () => {
+    const res = runDeploy({
+      envContent: [
+        'GCP_PROJECT_ID=my-family-dojo',
+        'BACKUP_BUCKET=custom-family-backups-01',
+        'BACKUP_RETENTION_DAYS=45'
+      ].join('\n'),
+      extraEnv: {
+        BACKUP_BUCKET: 'env-family-backups-02'
+      }
+    });
+
+    expect(res.status, res.stderr).toBe(0);
+    expect(res.stdout).toContain('gcloud storage buckets create gs://env-family-backups-02');
+    expect(res.stdout).toContain('gcloud storage buckets update gs://env-family-backups-02');
+    expect(res.stdout).toContain(
+      'gcloud storage buckets add-iam-policy-binding gs://env-family-backups-02'
+    );
+    expect(res.stdout).toContain(
+      '\'--message-body={"outputUriPrefix":"gs://env-family-backups-02/nightly"}\''
+    );
+    expect(res.stdout).not.toContain('custom-family-backups-01');
   });
 
   it('plans Identity Platform Google provider when OAuth creds are set and never leaks GOOGLE_OAUTH_CLIENT_SECRET', () => {
@@ -439,6 +548,46 @@ describe('scripts/deploy.sh --dry-run', () => {
       ].join('\n'),
       /GOOGLE_OAUTH_CLIENT_SECRET/
     ],
+    [
+      'non-https TICK_AUDIENCE',
+      'GCP_PROJECT_ID=my-family-dojo\nTICK_AUDIENCE=http://insecure.example.com/internal/tick\n',
+      /TICK_AUDIENCE/
+    ],
+    [
+      'pipe delimiter in TICK_AUDIENCE',
+      'GCP_PROJECT_ID=my-family-dojo\nTICK_AUDIENCE=https://chores.example.com/a|b\n',
+      /TICK_AUDIENCE/
+    ],
+    [
+      'BACKUP_BUCKET with gs:// prefix',
+      'GCP_PROJECT_ID=my-family-dojo\nBACKUP_BUCKET=gs://my-backups\n',
+      /BACKUP_BUCKET/
+    ],
+    [
+      'invalid BACKUP_BUCKET (uppercase)',
+      'GCP_PROJECT_ID=my-family-dojo\nBACKUP_BUCKET=My-Backups\n',
+      /BACKUP_BUCKET/
+    ],
+    [
+      'invalid BACKUP_BUCKET (consecutive dots)',
+      'GCP_PROJECT_ID=my-family-dojo\nBACKUP_BUCKET=my..backups\n',
+      /BACKUP_BUCKET/
+    ],
+    [
+      'placeholder BACKUP_BUCKET',
+      'GCP_PROJECT_ID=my-family-dojo\nBACKUP_BUCKET=your-gcp-project-id-choredojo-backups\n',
+      /BACKUP_BUCKET/
+    ],
+    [
+      'zero BACKUP_RETENTION_DAYS',
+      'GCP_PROJECT_ID=my-family-dojo\nBACKUP_RETENTION_DAYS=0\n',
+      /BACKUP_RETENTION_DAYS/
+    ],
+    [
+      'non-integer BACKUP_RETENTION_DAYS',
+      'GCP_PROJECT_ID=my-family-dojo\nBACKUP_RETENTION_DAYS=30.5\n',
+      /BACKUP_RETENTION_DAYS/
+    ],
     ['malformed .env line', 'GCP_PROJECT_ID=my-family-dojo\nNOT_A_KEY_VALUE_LINE\n', /malformed/i]
   ])('rejects %s', (_label, envContent, errorPattern) => {
     const res = runDeploy({ envContent });
@@ -490,6 +639,12 @@ interface MockCliOptions {
   itkGoogleIdpExists?: boolean;
   itkGoogleIdpStatusError?: number;
   itkGoogleIdpErrorMessage?: string;
+  runtimeSaExists?: boolean;
+  schedulerSaExists?: boolean;
+  backupBucketExists?: boolean;
+  backupBucketLocation?: string;
+  tickJobExists?: boolean;
+  backupJobExists?: boolean;
 }
 
 interface CurlLogEntry {
@@ -505,6 +660,7 @@ function runWithMockCli(options: MockCliOptions = {}) {
   const gcloudLogFile = path.join(dir, 'gcloud.log');
   const npxLogFile = path.join(dir, 'npx.log');
   const curlLogFile = path.join(dir, 'curl.jsonl');
+  const lifecycleCapturedFile = path.join(dir, 'lifecycle-captured.json');
   const stateFile = path.join(dir, 'itk-initialized.flag');
   const budgetsJsonFile = path.join(dir, 'budgets.json');
   const projectsJsonFile = path.join(dir, 'projects.json');
@@ -589,18 +745,58 @@ function runWithMockCli(options: MockCliOptions = {}) {
   const gcloudPath = path.join(fakeBin, 'gcloud');
   const npxPath = path.join(fakeBin, 'npx');
   const curlPath = path.join(fakeBin, 'curl');
+  const sleepPath = path.join(fakeBin, 'sleep');
+
+  writeFileSync(sleepPath, '#!/usr/bin/env bash\nexit 0\n', 'utf8');
+  chmodSync(sleepPath, 0o755);
 
   writeFileSync(
     gcloudPath,
     `#!/usr/bin/env bash
 set -euo pipefail
 printf '%s\\n' "$*" >> "${gcloudLogFile}"
+for arg in "$@"; do
+  if [[ "$arg" == --lifecycle-file=* ]]; then
+    cp -f "\${arg#--lifecycle-file=}" "${lifecycleCapturedFile}"
+  fi
+done
 if [[ "$*" == "auth print-access-token" ]]; then
   printf 'fake-access-token\\n'
   exit 0
 fi
 if [[ "$*" == "projects describe my-family-dojo --format=value(projectNumber)" ]]; then
   printf '123456789012\\n'
+  exit 0
+fi
+if [[ "$*" == *"iam service-accounts describe"*"-runtime@"* ]]; then
+  if [ "${options.runtimeSaExists === false ? '0' : '1'}" = "0" ]; then
+    exit 1
+  fi
+  exit 0
+fi
+if [[ "$*" == *"iam service-accounts describe"*"-scheduler@"* ]]; then
+  if [ "${options.schedulerSaExists === false ? '0' : '1'}" = "0" ]; then
+    exit 1
+  fi
+  exit 0
+fi
+if [[ "$*" == *"storage buckets describe"* ]]; then
+  if [ "${options.backupBucketExists === false ? '0' : '1'}" = "0" ]; then
+    exit 1
+  fi
+  printf '%s\\n' "${options.backupBucketLocation ?? 'US-WEST1'}"
+  exit 0
+fi
+if [[ "$*" == *"scheduler jobs describe"*"-tick"* ]]; then
+  if [ "${options.tickJobExists === false ? '0' : '1'}" = "0" ]; then
+    exit 1
+  fi
+  exit 0
+fi
+if [[ "$*" == *"scheduler jobs describe"*"-backup"* ]]; then
+  if [ "${options.backupJobExists === false ? '0' : '1'}" = "0" ]; then
+    exit 1
+  fi
   exit 0
 fi
 if [[ "$*" == *"billing budgets list"* ]]; then
@@ -736,6 +932,9 @@ process.stdout.write(String(status));
 
   const gcloudLog = existsSync(gcloudLogFile) ? readFileSync(gcloudLogFile, 'utf8') : '';
   const npxLog = existsSync(npxLogFile) ? readFileSync(npxLogFile, 'utf8') : '';
+  const lifecycleConfig: unknown = existsSync(lifecycleCapturedFile)
+    ? JSON.parse(readFileSync(lifecycleCapturedFile, 'utf8'))
+    : null;
   const curlLog: CurlLogEntry[] = existsSync(curlLogFile)
     ? readFileSync(curlLogFile, 'utf8')
         .trim()
@@ -744,7 +943,7 @@ process.stdout.write(String(status));
         .map((line) => JSON.parse(line) as CurlLogEntry)
     : [];
 
-  return { res, gcloudLog, npxLog, curlLog };
+  return { res, gcloudLog, npxLog, curlLog, lifecycleConfig };
 }
 
 describe('scripts/deploy.sh live execution with mocked CLIs', () => {
@@ -992,5 +1191,135 @@ describe('scripts/deploy.sh live execution with mocked CLIs', () => {
     });
     expect(badSdkConfig.res.status).not.toBe(0);
     expect(badSdkConfig.res.stderr).toMatch(/apiKey/);
+  });
+
+  it('idempotently creates or updates the Cloud Storage backup bucket with a 30-day lifecycle deletion rule and bucket-scoped IAM', () => {
+    const fresh = runWithMockCli({
+      envLines: ['GCP_PROJECT_ID=my-family-dojo', 'GCP_REGION=us-west1'],
+      backupBucketExists: false
+    });
+
+    expect(fresh.res.status, fresh.res.stderr).toBe(0);
+    expect(fresh.gcloudLog).toContain(
+      'storage buckets create gs://my-family-dojo-choredojo-backups --project=my-family-dojo --location=us-west1 --default-storage-class=STANDARD --uniform-bucket-level-access --public-access-prevention --quiet'
+    );
+    expect(fresh.gcloudLog).toContain(
+      'storage buckets update gs://my-family-dojo-choredojo-backups --project=my-family-dojo --uniform-bucket-level-access --public-access-prevention --lifecycle-file='
+    );
+    expect(fresh.gcloudLog).toContain(
+      'storage buckets add-iam-policy-binding gs://my-family-dojo-choredojo-backups --member=serviceAccount:choredojo-scheduler@my-family-dojo.iam.gserviceaccount.com --role=roles/storage.objectAdmin --condition=None --project=my-family-dojo --quiet'
+    );
+    expect(fresh.lifecycleConfig).toEqual({
+      rule: [
+        {
+          action: { type: 'Delete' },
+          condition: { age: 30 }
+        }
+      ]
+    });
+
+    // Re-run when bucket already exists in a different region -> skips create, warns, updates lifecycle & IAM.
+    const existing = runWithMockCli({
+      envLines: [
+        'GCP_PROJECT_ID=my-family-dojo',
+        'GCP_REGION=us-west1',
+        'BACKUP_BUCKET=family-custom-backups',
+        'BACKUP_RETENTION_DAYS=45'
+      ],
+      backupBucketExists: true,
+      backupBucketLocation: 'US-EAST1'
+    });
+
+    expect(existing.res.status, existing.res.stderr).toBe(0);
+    expect(existing.gcloudLog).not.toContain('storage buckets create');
+    expect(existing.res.stderr).toMatch(/US-EAST1.*us-west1|us-west1.*US-EAST1/i);
+    expect(existing.gcloudLog).toContain(
+      'storage buckets update gs://family-custom-backups --project=my-family-dojo --uniform-bucket-level-access --public-access-prevention --lifecycle-file='
+    );
+    expect(existing.lifecycleConfig).toEqual({
+      rule: [
+        {
+          action: { type: 'Delete' },
+          condition: { age: 45 }
+        }
+      ]
+    });
+  });
+
+  it('provisions scheduler SA, hourly OIDC tick job, and nightly Firestore export job on a fresh project and updates them idempotently on re-run', () => {
+    // 1. Fresh project: creates both SAs, backup bucket, and both Cloud Scheduler jobs (2 of 3 free jobs).
+    const fresh = runWithMockCli({
+      envLines: [
+        'GCP_PROJECT_ID=my-family-dojo',
+        'GCP_REGION=us-west1',
+        'TZ_DEFAULT=America/Los_Angeles'
+      ],
+      serviceUrl: 'https://choredojo-fresh.a.run.app/',
+      runtimeSaExists: false,
+      schedulerSaExists: false,
+      backupBucketExists: false,
+      tickJobExists: false,
+      backupJobExists: false
+    });
+
+    expect(fresh.res.status, fresh.res.stderr).toBe(0);
+    expect(fresh.gcloudLog).toContain('iam service-accounts create choredojo-runtime');
+    expect(fresh.gcloudLog).toContain('iam service-accounts create choredojo-scheduler');
+    expect(fresh.gcloudLog).toContain(
+      'projects add-iam-policy-binding my-family-dojo --member=serviceAccount:choredojo-scheduler@my-family-dojo.iam.gserviceaccount.com --role=roles/datastore.importExportAdmin --condition=None --quiet'
+    );
+
+    expect(fresh.gcloudLog).toContain(
+      'run services update choredojo --project=my-family-dojo --region=us-west1 --update-env-vars=^|^TICK_AUDIENCE=https://choredojo-fresh.a.run.app/internal/tick --quiet'
+    );
+    expect(fresh.gcloudLog).toContain(
+      'scheduler jobs create http choredojo-tick --location=us-west1 --project=my-family-dojo --schedule=0 * * * * --time-zone=America/Los_Angeles --uri=https://choredojo-fresh.a.run.app/internal/tick --http-method=POST --oidc-service-account-email=choredojo-scheduler@my-family-dojo.iam.gserviceaccount.com --oidc-token-audience=https://choredojo-fresh.a.run.app/internal/tick --attempt-deadline=60s --max-retry-attempts=3 --description=Hourly ChoreDojo day rollover tick --quiet'
+    );
+    expect(fresh.gcloudLog).toContain(
+      'scheduler jobs create http choredojo-backup --location=us-west1 --project=my-family-dojo --schedule=0 3 * * * --time-zone=America/Los_Angeles --uri=https://firestore.googleapis.com/v1/projects/my-family-dojo/databases/(default):exportDocuments --http-method=POST --headers=Content-Type=application/json --message-body={"outputUriPrefix":"gs://my-family-dojo-choredojo-backups/nightly"} --oauth-service-account-email=choredojo-scheduler@my-family-dojo.iam.gserviceaccount.com --oauth-token-scope=https://www.googleapis.com/auth/cloud-platform --attempt-deadline=60s --max-retry-attempts=3 --description=Nightly Firestore export to Cloud Storage backup bucket --quiet'
+    );
+    expect(fresh.gcloudLog).not.toContain('scheduler jobs update http');
+
+    const createdJobs = fresh.gcloudLog.match(/scheduler jobs create http /g) ?? [];
+    expect(createdJobs).toHaveLength(2);
+
+    expect(fresh.res.stdout).toContain('gs://my-family-dojo-choredojo-backups');
+    expect(fresh.res.stdout).toContain('choredojo-tick');
+    expect(fresh.res.stdout).toContain('choredojo-backup');
+
+    // 2. Re-run on existing project: skips SA & bucket create, updates both scheduler jobs in place
+    //    (using --update-headers on update http, and matching explicit TICK_AUDIENCE).
+    const rerun = runWithMockCli({
+      envLines: [
+        'GCP_PROJECT_ID=my-family-dojo',
+        'GCP_REGION=us-west1',
+        'TZ_DEFAULT=America/New_York',
+        'TICK_AUDIENCE=https://chores.example.com/internal/tick'
+      ],
+      serviceUrl: 'https://choredojo-fresh.a.run.app',
+      runtimeSaExists: true,
+      schedulerSaExists: true,
+      backupBucketExists: true,
+      tickJobExists: true,
+      backupJobExists: true
+    });
+
+    expect(rerun.res.status, rerun.res.stderr).toBe(0);
+    expect(rerun.gcloudLog).not.toContain('iam service-accounts create');
+    expect(rerun.gcloudLog).not.toContain('storage buckets create');
+    expect(rerun.gcloudLog).not.toContain('scheduler jobs create http');
+    expect(rerun.gcloudLog).toContain(
+      'SCHEDULER_SERVICE_ACCOUNT_EMAIL=choredojo-scheduler@my-family-dojo.iam.gserviceaccount.com|TICK_AUDIENCE=https://chores.example.com/internal/tick'
+    );
+    expect(rerun.gcloudLog).toContain(
+      'scheduler jobs update http choredojo-tick --location=us-west1 --project=my-family-dojo --schedule=0 * * * * --time-zone=America/New_York --uri=https://choredojo-fresh.a.run.app/internal/tick --http-method=POST --oidc-service-account-email=choredojo-scheduler@my-family-dojo.iam.gserviceaccount.com --oidc-token-audience=https://chores.example.com/internal/tick --attempt-deadline=60s --max-retry-attempts=3 --description=Hourly ChoreDojo day rollover tick --quiet'
+    );
+    expect(rerun.gcloudLog).toContain(
+      'scheduler jobs update http choredojo-backup --location=us-west1 --project=my-family-dojo --schedule=0 3 * * * --time-zone=America/New_York --uri=https://firestore.googleapis.com/v1/projects/my-family-dojo/databases/(default):exportDocuments --http-method=POST --update-headers=Content-Type=application/json --message-body={"outputUriPrefix":"gs://my-family-dojo-choredojo-backups/nightly"} --oauth-service-account-email=choredojo-scheduler@my-family-dojo.iam.gserviceaccount.com --oauth-token-scope=https://www.googleapis.com/auth/cloud-platform --attempt-deadline=60s --max-retry-attempts=3 --description=Nightly Firestore export to Cloud Storage backup bucket --quiet'
+    );
+    expect(rerun.gcloudLog).not.toContain('--headers=Content-Type=application/json');
+
+    const updatedJobs = rerun.gcloudLog.match(/scheduler jobs update http /g) ?? [];
+    expect(updatedJobs).toHaveLength(2);
   });
 });

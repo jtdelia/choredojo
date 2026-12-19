@@ -1,14 +1,25 @@
 <script lang="ts">
   import { Dialog } from 'bits-ui';
+  import BoardKidColumn from '$lib/components/board/BoardKidColumn.svelte';
+  import {
+    formatBoardDateHeading,
+    getBoardGridLayoutClass
+  } from '$lib/components/board/board-helpers';
   import MemberAvatar from '$lib/components/MemberAvatar.svelte';
   import PinEntrySheet from '$lib/components/PinEntrySheet.svelte';
+  import type { FamilyBoardKidColumnView } from '$lib/server/family-service';
   import type { ClientProfile } from '$lib/types';
-  import type { LayoutData } from '../$types';
+  import type { PageData } from './$types';
 
-  let { data }: { data: LayoutData } = $props();
+  let { data }: { data: PageData } = $props();
 
-  const kids = $derived(data.profiles.filter((profile) => profile.role === 'kid'));
+  const kids = $derived(data.board.kids);
   const parents = $derived(data.profiles.filter((profile) => profile.role === 'parent'));
+  const profileById = $derived(
+    new Map<string, ClientProfile>(data.profiles.map((profile) => [profile.id, profile]))
+  );
+  const todayLabel = $derived(formatBoardDateHeading(data.board.today));
+  const gridLayoutClass = $derived(getBoardGridLayoutClass(kids.length));
 
   let pinOpen = $state(false);
   let pinTarget = $state<ClientProfile | null>(null);
@@ -18,6 +29,29 @@
     pinTarget = profile;
     parentPickerOpen = false;
     pinOpen = true;
+  }
+
+  function handleOpenKid(kid: FamilyBoardKidColumnView): void {
+    const existing = profileById.get(kid.id);
+    if (existing) {
+      openPinFor(existing);
+      return;
+    }
+    const fallback: ClientProfile = {
+      id: kid.id,
+      role: 'kid',
+      name: kid.name,
+      color: kid.color,
+      avatar: kid.avatar,
+      hasPin: true,
+      pinRequired: true,
+      pinLockout: kid.pinLockout,
+      isActive: false
+    };
+    if (kid.age !== undefined) {
+      fallback.age = kid.age;
+    }
+    openPinFor(fallback);
   }
 
   function handleParentUnlockClick(): void {
@@ -35,11 +69,17 @@
 
 <div class="flex min-h-dvh flex-col bg-canvas text-ink">
   <header class="border-b border-border bg-surface px-4 py-4 sm:px-6">
-    <div class="mx-auto flex w-full max-w-6xl items-center justify-between gap-4">
+    <div class="mx-auto flex w-full max-w-7xl items-center justify-between gap-4">
       <div class="min-w-0">
-        <p class="text-xs font-semibold tracking-wide text-accent uppercase">Family board</p>
+        <div class="flex items-center gap-2">
+          <p class="text-xs font-semibold tracking-wide text-accent uppercase">Family board</p>
+          <span aria-hidden="true" class="text-xs text-ink-muted">·</span>
+          <p data-testid="board-today-label" class="text-xs font-semibold text-ink-secondary">
+            {todayLabel}
+          </p>
+        </div>
         <h1 class="truncate text-2xl font-bold tracking-tight text-ink">
-          {data.family?.name ?? 'ChoreDojo'}
+          {data.board.familyName || data.family?.name || 'ChoreDojo'}
         </h1>
       </div>
 
@@ -55,7 +95,7 @@
     </div>
   </header>
 
-  <main class="mx-auto flex w-full max-w-6xl flex-1 flex-col px-4 py-6 sm:px-6">
+  <main class="mx-auto flex w-full max-w-7xl min-w-0 flex-1 flex-col px-4 py-5 sm:px-6">
     {#if kids.length === 0}
       <div
         class="mx-auto my-auto max-w-md rounded-2xl border border-border bg-surface p-6 text-center shadow-sm"
@@ -67,48 +107,13 @@
       </div>
     {:else}
       <p class="mb-4 text-sm text-ink-secondary">
-        Tap a kid to enter their PIN and open their profile. Profiles return here automatically
-        after 2 minutes idle.
+        Tap a kid's column to enter their PIN and open Home. Profiles return here automatically when
+        idle.
       </p>
 
-      <div
-        class="flex snap-x snap-mandatory gap-4 overflow-x-auto pb-4 md:grid md:grid-cols-2 md:overflow-visible lg:grid-cols-3"
-      >
+      <div data-testid="board-columns" class={gridLayoutClass}>
         {#each kids as kid (kid.id)}
-          <article
-            data-accent={kid.color}
-            class="flex w-[260px] shrink-0 snap-start flex-col justify-between rounded-2xl border border-border bg-surface p-5 shadow-sm md:w-auto"
-          >
-            <div class="space-y-4">
-              <div class="flex items-center gap-3">
-                <MemberAvatar avatar={kid.avatar} color={kid.color} size="lg" solid />
-                <div class="min-w-0">
-                  <h2 class="truncate text-xl font-bold text-ink">{kid.name}</h2>
-                  {#if kid.age !== undefined}
-                    <p class="text-xs text-ink-muted">Age {kid.age}</p>
-                  {/if}
-                </div>
-              </div>
-
-              <div
-                class="rounded-xl bg-accent-soft px-3.5 py-2.5 text-sm font-medium text-accent-strong"
-              >
-                {#if kid.pinLockout.locked}
-                  Profile locked · Ask a parent to reset PIN
-                {:else}
-                  Ready for today's chores
-                {/if}
-              </div>
-            </div>
-
-            <button
-              type="button"
-              onclick={() => openPinFor(kid)}
-              class="mt-5 inline-flex min-h-[48px] w-full items-center justify-center rounded-xl bg-accent px-4 py-2.5 text-sm font-semibold text-on-accent transition-colors hover:bg-accent-strong focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
-            >
-              Open {kid.name}
-            </button>
-          </article>
+          <BoardKidColumn {kid} onOpen={handleOpenKid} />
         {/each}
       </div>
     {/if}

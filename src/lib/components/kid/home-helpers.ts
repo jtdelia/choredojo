@@ -217,6 +217,8 @@ export function summarizeCelebrations(
   let oldBalanceCents: number | undefined;
   let newBalanceCents: number | undefined;
   let approvalCount = 0;
+  let beltCount = 0;
+  let badgeCount = 0;
 
   for (const record of [...records].sort(compareCelebrations)) {
     celebrationIds.push(record.id);
@@ -240,17 +242,26 @@ export function summarizeCelebrations(
         break;
       }
       case 'badge': {
-        const title = readStringPayloadField(record.payload, 'title') ?? 'New badge unlocked';
-        const subtitle = readStringPayloadField(record.payload, 'subtitle') ?? undefined;
+        badgeCount += 1;
+        const badgeName = readStringPayloadField(record.payload, 'badgeName');
+        const title =
+          badgeName ?? readStringPayloadField(record.payload, 'title') ?? 'New badge unlocked';
+        const subtitle =
+          readStringPayloadField(record.payload, 'description') ??
+          readStringPayloadField(record.payload, 'subtitle') ??
+          undefined;
+        const icon = readStringPayloadField(record.payload, 'icon') ?? undefined;
         items.push({
           id: record.id,
           kind: 'badge',
           title,
-          ...(subtitle ? { subtitle } : {})
+          ...(subtitle ? { subtitle } : {}),
+          ...(icon ? { icon } : {})
         });
         break;
       }
       case 'belt': {
+        beltCount += 1;
         const beltName = readStringPayloadField(record.payload, 'beltName');
         const title = beltName
           ? `${beltName} belt`
@@ -269,13 +280,41 @@ export function summarizeCelebrations(
     }
   }
 
-  const title = approvalCount > 0 ? 'Nice work!' : 'Way to go!';
-  const description =
-    approvalCount === 1
-      ? 'A parent approved your work.'
-      : approvalCount > 1
-        ? `A parent approved ${approvalCount} items.`
-        : 'Your latest accomplishments are in.';
+  let title: string;
+  let description: string;
+  if (approvalCount > 0) {
+    title = 'Nice work!';
+    if (beltCount > 0 && badgeCount > 0) {
+      description = 'Your approvals, new belt, and new badge are in.';
+    } else if (beltCount > 0) {
+      description = 'Your approvals and new belt are in.';
+    } else if (badgeCount > 0) {
+      description =
+        approvalCount === 1 && badgeCount === 1
+          ? 'Your approval and a new badge are in.'
+          : 'Your approvals and new badges are in.';
+    } else if (approvalCount === 1) {
+      description = 'A parent approved your work.';
+    } else {
+      description = `A parent approved ${approvalCount} items.`;
+    }
+  } else if (badgeCount > 0 && beltCount === 0) {
+    title = badgeCount === 1 ? 'New badge earned!' : 'New badges earned!';
+    description =
+      badgeCount === 1
+        ? 'You unlocked a milestone badge.'
+        : `You unlocked ${badgeCount} milestone badges.`;
+  } else if (beltCount > 0 && badgeCount === 0) {
+    title = 'New belt earned!';
+    description =
+      beltCount === 1 ? 'You moved up the belt ladder.' : `You earned ${beltCount} new belts.`;
+  } else if (beltCount > 0 && badgeCount > 0) {
+    title = 'Way to go!';
+    description = 'You earned a new belt and badge.';
+  } else {
+    title = 'Way to go!';
+    description = 'Your latest accomplishments are in.';
+  }
 
   const summary: CelebrationSheetSummary = {
     celebrationIds,

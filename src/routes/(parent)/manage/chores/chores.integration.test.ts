@@ -673,4 +673,30 @@ describe('/manage/chores server load and actions (integration)', () => {
       expect(kidArchive.status).toBe(403);
     }
   });
+
+  it('prefills ChoreEditorSheet from ?fromHabit=<id>&kid=<kidId>', async () => {
+    const { service } = createHarness();
+    const { parentSession, riley } = await seedFamilyWithTwoKids(service);
+
+    const habit = await service.createHabit(parentSession, {
+      name: 'Practice piano',
+      icon: '🎹'
+    });
+
+    const view = await load(
+      makeLoadEvent({
+        service,
+        session: parentSession,
+        url: `https://choredojo.run.app/manage/chores?fromHabit=${habit.id}&kid=${riley.id}`
+      })
+    );
+    if (!view) throw new Error('Expected load data');
+    expect(view.prefillHabit).toEqual({
+      id: habit.id,
+      name: 'Practice piano',
+      icon: '🎹',
+      kidId: riley.id,
+      kidName: 'Riley'
+    });
+  });
 });

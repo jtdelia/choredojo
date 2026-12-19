@@ -1,17 +1,47 @@
 <script lang="ts">
-  import { ChoreIcon } from '$lib/components/ui';
+  import ChoreIcon from '$lib/components/ui/ChoreIcon.svelte';
   import { CURATED_ICONS } from '$lib/icons';
+  import { triggerCheckHaptic } from '$lib/motion';
   import type { KidHomeHabitItemView } from '$lib/server/family-service';
 
   interface Props {
     habits: readonly KidHomeHabitItemView[];
+    busyHabitIds?: ReadonlySet<string>;
+    recentToggledHabitId?: string | null;
+    onToggle?: (habitId: string, nextChecked: boolean) => void;
   }
 
-  let { habits }: Props = $props();
+  let { habits, busyHabitIds, recentToggledHabitId = null, onToggle }: Props = $props();
+
+  const doneCount = $derived(habits.filter((habit) => habit.checked).length);
+
+  function handleToggle(habitId: string, nextChecked: boolean): void {
+    if (nextChecked) {
+      triggerCheckHaptic();
+    }
+    onToggle?.(habitId, nextChecked);
+  }
 </script>
 
 <section aria-labelledby="kid-habits-heading" data-testid="kid-habits-section" class="space-y-3">
-  <h2 id="kid-habits-heading" class="text-lg font-bold tracking-tight text-ink">Today's habits</h2>
+  <div class="flex items-center justify-between gap-2">
+    <div class="flex min-w-0 items-center gap-2">
+      <h2 id="kid-habits-heading" class="truncate text-lg font-bold tracking-tight text-ink">
+        Today's habits
+      </h2>
+      {#if habits.length > 0}
+        <span
+          data-testid="kid-habits-progress"
+          class="shrink-0 rounded-full bg-surface-subtle px-2.5 py-0.5 font-display text-xs font-bold text-ink-secondary tabular-nums"
+        >
+          {doneCount}/{habits.length}
+        </span>
+      {/if}
+    </div>
+    {#if habits.length > 0}
+      <p class="shrink-0 text-xs font-medium text-ink-muted">Resets daily</p>
+    {/if}
+  </div>
 
   {#if habits.length === 0}
     <div class="rounded-2xl border border-border bg-surface px-4 py-4 shadow-sm">
@@ -23,26 +53,70 @@
   {:else}
     <ul class="space-y-2">
       {#each habits as habit (habit.id)}
+        {@const busy = busyHabitIds?.has(habit.id) ?? false}
+        {@const justChecked = recentToggledHabitId === habit.id && habit.checked}
         <li
-          class="flex items-center justify-between gap-3 rounded-2xl border border-border bg-surface px-3.5 py-3 shadow-sm"
+          data-testid="kid-habit-card"
+          data-habit-id={habit.id}
+          data-checked={habit.checked ? 'true' : 'false'}
+          class={`relative flex min-h-[56px] items-center justify-between gap-3 rounded-2xl border bg-surface px-3.5 py-2.5 shadow-sm transition-colors duration-200 hover:bg-surface-subtle/60 motion-reduce:transition-none ${
+            habit.checked ? 'border-status-success/40' : 'border-border'
+          } ${justChecked ? 'animate-spring-pop' : ''}`}
         >
-          <div class="flex min-w-0 items-center gap-3">
+          <div class="flex min-w-0 flex-1 items-center gap-3">
             <span
-              class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-surface-subtle text-ink-secondary"
+              class={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl transition-colors ${
+                habit.checked
+                  ? 'bg-status-success-soft text-status-success'
+                  : 'bg-surface-subtle text-ink-secondary'
+              }`}
             >
               <ChoreIcon icon={habit.icon} options={CURATED_ICONS} size="sm" />
             </span>
-            <span class="truncate text-sm font-semibold text-ink">{habit.name}</span>
+            <div class="min-w-0 flex-1">
+              <p
+                class={`truncate text-sm font-bold ${
+                  habit.checked ? 'text-ink-secondary line-through' : 'text-ink'
+                }`}
+              >
+                {habit.name}
+              </p>
+              <p class="mt-0.5 text-xs text-ink-muted">
+                {habit.checked ? 'Done for today' : 'Tap to check off'}
+              </p>
+            </div>
           </div>
-          <span
-            class={`shrink-0 rounded-full px-2.5 py-0.5 text-xs font-semibold ${
+
+          <button
+            type="button"
+            disabled={busy || !onToggle}
+            aria-pressed={habit.checked}
+            aria-label={habit.checked ? `Uncheck ${habit.name}` : `Check ${habit.name}`}
+            onclick={() => handleToggle(habit.id, !habit.checked)}
+            class={`inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border transition-colors after:absolute after:inset-0 after:rounded-2xl focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:opacity-60 ${
               habit.checked
-                ? 'bg-status-success-soft text-status-success'
-                : 'bg-surface-subtle text-ink-secondary'
-            }`}
+                ? 'border-status-success/40 bg-status-success-soft text-status-success'
+                : 'border-border-strong bg-canvas text-ink-muted'
+            } ${justChecked ? 'animate-check-pop' : ''}`}
           >
-            {habit.checked ? 'Done' : 'Daily'}
-          </span>
+            {#if habit.checked}
+              <svg
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2.75"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                class="h-5 w-5"
+                aria-hidden="true"
+              >
+                <path d="M5 12l5 5L20 7" />
+              </svg>
+            {:else}
+              <span aria-hidden="true" class="h-4 w-4 rounded-md border-2 border-border-strong"
+              ></span>
+            {/if}
+          </button>
         </li>
       {/each}
     </ul>

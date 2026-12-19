@@ -26,7 +26,7 @@
 >
   <div
     role="progressbar"
-    aria-label="Today's chore progress"
+    aria-label="Today's progress"
     aria-valuemin={0}
     aria-valuemax={Math.max(1, todayTile.dueCount)}
     aria-valuenow={Math.min(todayTile.doneCount, Math.max(1, todayTile.dueCount))}
@@ -56,7 +56,7 @@
         class="text-accent transition-[stroke-dashoffset] duration-300 ease-out motion-reduce:transition-none"
       />
     </svg>
-    <span class="absolute text-xs font-extrabold text-ink tabular-nums">
+    <span class="absolute font-display text-xs font-extrabold text-ink tabular-nums">
       {todayTile.doneCount}/{todayTile.dueCount}
     </span>
   </div>

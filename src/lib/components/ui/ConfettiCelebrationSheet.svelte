@@ -7,12 +7,14 @@
     readonly subtitle?: string;
     readonly amountCents?: number;
     readonly kind?: CelebrationItemKind;
+    readonly icon?: string;
   }
 </script>
 
 <script lang="ts">
   import type { AccentColorId } from '$lib/appearance';
   import BottomSheet from './BottomSheet.svelte';
+  import ChoreIcon from './ChoreIcon.svelte';
   import CountUpAmount from './CountUpAmount.svelte';
   import { formatUsdCents } from './count-up';
 
@@ -127,7 +129,7 @@
           <p class="text-xs font-semibold tracking-wide text-ink-secondary uppercase">
             Balance updated
           </p>
-          <p class="mt-1 text-3xl font-extrabold text-ink">
+          <p class="mt-1 font-display text-3xl font-extrabold text-ink">
             <CountUpAmount fromCents={oldBalanceCents} cents={newBalanceCents} />
           </p>
           <p class="mt-1 text-xs font-medium text-ink-secondary tabular-nums">
@@ -152,18 +154,28 @@
             <li
               class="flex items-center justify-between gap-3 rounded-xl border border-border bg-canvas px-3.5 py-3"
             >
-              <div class="min-w-0">
-                <div class="flex flex-wrap items-center gap-2">
+              <div class="flex min-w-0 items-start gap-2.5">
+                {#if item.icon}
                   <span
-                    class={`inline-flex rounded-full px-2 py-0.5 text-[11px] font-bold ${kindBadgeClass(resolvedKind)}`}
+                    aria-hidden="true"
+                    class="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-accent-soft text-accent-strong"
                   >
-                    {kindLabel(resolvedKind)}
+                    <ChoreIcon icon={item.icon} size="sm" />
                   </span>
-                  <span class="truncate text-sm font-semibold text-ink">{item.title}</span>
-                </div>
-                {#if item.subtitle}
-                  <p class="mt-0.5 text-xs text-ink-secondary">{item.subtitle}</p>
                 {/if}
+                <div class="min-w-0">
+                  <div class="flex flex-wrap items-center gap-2">
+                    <span
+                      class={`inline-flex rounded-full px-2 py-0.5 text-[11px] font-bold ${kindBadgeClass(resolvedKind)}`}
+                    >
+                      {kindLabel(resolvedKind)}
+                    </span>
+                    <span class="truncate text-sm font-semibold text-ink">{item.title}</span>
+                  </div>
+                  {#if item.subtitle}
+                    <p class="mt-0.5 text-xs text-ink-secondary">{item.subtitle}</p>
+                  {/if}
+                </div>
               </div>
 
               {#if item.amountCents !== undefined}

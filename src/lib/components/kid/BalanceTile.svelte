@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { CountUpAmount, formatUsdCents } from '$lib/components/ui';
+  import CountUpAmount from '$lib/components/ui/CountUpAmount.svelte';
+  import { formatUsdCents } from '$lib/components/ui/count-up';
   import type { KidHomeBalanceTileView } from '$lib/server/family-service';
 
   interface Props {
@@ -16,7 +17,7 @@
 >
   <div>
     <p class="text-xs font-semibold tracking-wide text-accent-strong uppercase">Balance</p>
-    <p class="mt-1.5 text-3xl font-extrabold tracking-tight text-ink">
+    <p class="mt-1.5 font-display text-3xl font-extrabold tracking-tight text-ink">
       <CountUpAmount cents={balanceTile.balanceCents} />
     </p>
   </div>

@@ -1,6 +1,7 @@
 <script lang="ts">
-  import { formatUsdCents } from '$lib/components/ui';
+  import { formatUsdCents } from '$lib/components/ui/count-up';
   import type { KidHomeGoalTileView } from '$lib/server/family-service';
+  import GoalJarVisual from './GoalJarVisual.svelte';
 
   interface Props {
     goalTile: KidHomeGoalTileView;
@@ -18,31 +19,35 @@
 
   {#if goalTile.nearestGoal}
     {@const goal = goalTile.nearestGoal}
-    <div class="mt-2 space-y-1.5">
-      <div class="flex items-baseline justify-between gap-2">
-        <p class="truncate text-sm font-bold text-ink">{goal.name}</p>
-        <span class="shrink-0 text-xs font-semibold text-ink-secondary tabular-nums">
-          {formatUsdCents(goal.balanceCents)} / {formatUsdCents(goal.targetCents)}
-        </span>
+    <div class="mt-2.5 flex items-center gap-3.5">
+      <GoalJarVisual
+        name={goal.name}
+        balanceCents={goal.balanceCents}
+        targetCents={goal.targetCents}
+        size="sm"
+      />
+
+      <div class="min-w-0 flex-1 space-y-1">
+        <div class="flex items-baseline justify-between gap-2">
+          <p class="min-w-0 truncate text-sm font-bold text-ink">{goal.name}</p>
+          <span class="shrink-0 font-display text-xs font-bold text-accent-strong tabular-nums">
+            {goal.progressPct}%
+          </span>
+        </div>
+
+        <p class="font-display text-sm font-bold text-ink tabular-nums">
+          {formatUsdCents(goal.balanceCents)}
+          <span class="text-xs font-semibold text-ink-secondary">
+            / {formatUsdCents(goal.targetCents)}
+          </span>
+        </p>
+
+        <p class="text-xs text-ink-secondary tabular-nums">
+          {goal.remainingCents === 0
+            ? 'Target reached!'
+            : `${formatUsdCents(goal.remainingCents)} to go`}
+        </p>
       </div>
-      <div
-        role="progressbar"
-        aria-label={`Progress toward ${goal.name}`}
-        aria-valuemin={0}
-        aria-valuemax={100}
-        aria-valuenow={goal.progressPct}
-        class="h-2 w-full overflow-hidden rounded-full bg-surface-subtle"
-      >
-        <div
-          style:width={`${goal.progressPct}%`}
-          class="h-full rounded-full bg-accent transition-[width] duration-300 ease-out motion-reduce:transition-none"
-        ></div>
-      </div>
-      <p class="text-xs text-ink-secondary tabular-nums">
-        {goal.remainingCents === 0
-          ? 'Target reached!'
-          : `${formatUsdCents(goal.remainingCents)} to go`}
-      </p>
     </div>
   {:else}
     <div class="mt-2">

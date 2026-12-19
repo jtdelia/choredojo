@@ -15,6 +15,7 @@
     parseChoreCreateFormData,
     parseDollarAmountToCents,
     validateChoreCreateInput,
+    type ChorePrefillHabitClientView,
     type ChorePrefillRequestClientView,
     type ClientChoreMode,
     type ClientChoreRepeat,
@@ -25,7 +26,7 @@
     type ParsedChoreCreateInput
   } from './chore-form-helpers';
 
-  export type ChoreEditorMode = 'create' | 'edit' | 'fromRequest';
+  export type ChoreEditorMode = 'create' | 'edit' | 'fromRequest' | 'fromHabit';
   export type ChoreEditorSavedAction =
     'createChore' | 'updateChore' | 'archiveChore' | 'convertRequestToChore';
 
@@ -36,6 +37,7 @@
     today: ClientLocalDay;
     chore: ParentChoreItemClientView | null;
     prefillRequest: ChorePrefillRequestClientView | null;
+    prefillHabit?: ChorePrefillHabitClientView | null;
     defaultKidId?: string | null;
     onSaved?: (message: string, action: ChoreEditorSavedAction) => void;
     onQueueFromRequest?: (payload: { requestId: string; chore: ParsedChoreCreateInput }) => void;
@@ -49,6 +51,7 @@
     today,
     chore,
     prefillRequest,
+    prefillHabit = null,
     defaultKidId = null,
     onSaved,
     onQueueFromRequest,
@@ -82,6 +85,8 @@
         return chore ? `Edit ${chore.name}` : 'Edit chore';
       case 'fromRequest':
         return 'Add request as chore';
+      case 'fromHabit':
+        return 'Turn habit into chore';
       default:
         return assertNever(mode);
     }
@@ -97,6 +102,10 @@
         return prefillRequest
           ? `Requested by ${prefillRequest.kidName}. Pick a schedule to add it as a chore.`
           : 'Pick a schedule to add this request as a chore.';
+      case 'fromHabit':
+        return prefillHabit?.kidName
+          ? `Set the reward and schedule to add this as a paid chore for ${prefillHabit.kidName}.`
+          : 'Set the reward and schedule to add this habit as a paid chore.';
       default:
         return assertNever(mode);
     }
@@ -105,6 +114,7 @@
   const formAction = $derived.by(() => {
     switch (mode) {
       case 'create':
+      case 'fromHabit':
         return '?/createChore';
       case 'edit':
         return '?/updateChore';
@@ -125,6 +135,7 @@
       case 'edit':
         return 'Save changes';
       case 'fromRequest':
+      case 'fromHabit':
         return 'Add as chore';
       default:
         return assertNever(mode);
@@ -197,6 +208,31 @@
         name = prefillRequest.name;
         icon = prefillRequest.icon;
         reward = formatCentsToDollarInput(prefillRequest.amountCents);
+        repeat = 'daily';
+        selectedDays = [];
+        startsOn = '';
+        endsOn = '';
+        onceOn = today;
+        penalty = '';
+        break;
+      }
+      case 'fromHabit': {
+        if (!prefillHabit) {
+          break;
+        }
+        const preselectedKid =
+          prefillHabit.kidId && kids.some((k) => k.id === prefillHabit.kidId)
+            ? [prefillHabit.kidId]
+            : defaultKidId && kids.some((k) => k.id === defaultKidId)
+              ? [defaultKidId]
+              : kids.length === 1
+                ? [kids[0].id]
+                : [];
+        selectedKidIds = preselectedKid;
+        choreMode = 'each';
+        name = prefillHabit.name;
+        icon = prefillHabit.icon;
+        reward = '0.50';
         repeat = 'daily';
         selectedDays = [];
         startsOn = '';
@@ -286,6 +322,15 @@
       Prefilled from <span class="font-semibold">{prefillRequest.kidName}</span>'s request ({formatUsdCents(
         prefillRequest.amountCents
       )}). Adjust any fields below and save.
+    </div>
+  {:else if mode === 'fromHabit' && prefillHabit}
+    <div
+      class="mb-4 rounded-xl border border-accent/25 bg-accent-soft/60 px-3.5 py-2.5 text-sm text-ink"
+    >
+      Prefilled from daily habit <span class="font-semibold">{prefillHabit.name}</span
+      >{#if prefillHabit.kidName}
+        for <span class="font-semibold">{prefillHabit.kidName}</span>
+      {/if}. Set a reward and schedule below.
     </div>
   {/if}
 

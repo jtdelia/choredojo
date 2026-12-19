@@ -1,3 +1,11 @@
+export {
+  ALLOWANCE_MAX_CENTS,
+  ALLOWANCE_MIN_POSITIVE_CENTS,
+  isValidWeekday,
+  validateAllowanceInput,
+  type AllowanceInput,
+  type ValidatedAllowance
+} from './allowance';
 export { isParentEmailAllowed, normalizeEmail, parseParentEmails } from './allowlist';
 export {
   ACCENT_COLOR_IDS,
@@ -13,6 +21,30 @@ export {
   type AccentColorId,
   type AccentTokens
 } from './appearance';
+export {
+  ALL_WEEK_PERFECT_DAYS,
+  BADGE_CATALOG,
+  BADGE_KEYS,
+  computeActiveGoalsTotalCents,
+  computeLifetimeEarningsCents,
+  EARLY_BIRD_CUTOFF_HOUR,
+  evaluateNewBadges,
+  FIRST_DOLLAR_THRESHOLD_CENTS,
+  getBadgeDefinition,
+  hasPerfectMondaySundayWeek,
+  isBadgeEarningLedgerEntry,
+  isBeforeEarlyBirdCutoff,
+  isValidBadgeKey,
+  makeBadgeCelebrationId,
+  STREAK_5_THRESHOLD_DAYS,
+  STREAK_7_THRESHOLD_DAYS,
+  SUPER_SAVER_THRESHOLD_CENTS,
+  type BadgeDayRecordInput,
+  type BadgeDefinition,
+  type BadgeGoalInput,
+  type BadgeKey,
+  type EvaluateNewBadgesInput
+} from './badges';
 export {
   assertValidBeltLadder,
   BELT_IDS,
@@ -42,11 +74,54 @@ export {
   type ResolvedIcon
 } from '../../icons';
 export {
+  computeGoalDepositCapCents,
+  GOAL_NAME_MAX_LENGTH,
+  GOAL_NAME_MIN_LENGTH,
+  GOAL_TARGET_MAX_CENTS,
+  GOAL_TARGET_MIN_CENTS,
+  validateGoalName,
+  validateGoalTargetCents
+} from './goals';
+export {
+  classifyHabitWeekDate,
+  getMondaySundayWeek,
+  HABIT_NAME_MAX_LENGTH,
+  HABIT_NAME_MIN_LENGTH,
+  makeHabitCheckId,
+  MAX_HABITS_PER_KID,
+  validateHabitInput,
+  validateKidHabitIds,
+  type HabitValidationInput,
+  type HabitWeekDateClassification,
+  type HabitWeekDay,
+  type ValidatedHabitFields,
+  type WeekDayTemporalStatus
+} from './habits';
+export {
+  computeCashoutVaultSplit,
+  computeKidAvailableCents,
   computeKidTotalBalanceCents,
+  makeAllowanceLedgerId,
+  makeCashoutSpendableLedgerId,
+  makeCashoutVaultLedgerId,
   makeCompletionLedgerId,
+  makeGoalDepositLedgerIds,
+  makeGoalPayoutLedgerId,
+  makeGoalToGoalTransferLedgerIds,
+  makeGoalToVaultTransferLedgerIds,
+  makeParentAdjustmentLedgerId,
+  makePenaltyLedgerId,
   makeRequestLedgerId,
+  makeVaultPayoutLedgerId,
+  makeVaultReleaseInLedgerId,
+  makeVaultReleaseOutLedgerId,
   reconcileFamilyLedgers,
+  type CashoutStatus,
+  type CashoutVaultSplit,
   type GoalBalanceLike,
+  type GoalDepositLedgerIds,
+  type GoalToGoalTransferLedgerIds,
+  type GoalToVaultTransferLedgerIds,
   type LedgerDiscrepancy,
   type LedgerEntryKind,
   type LedgerEntryLike,
@@ -61,12 +136,33 @@ export {
   compareLocalDays,
   DEFAULT_TIMEZONE,
   getLocalDayWeekday,
+  getLocalHour,
   parseLocalDay,
   resolveTimeZone,
   toLocalDay,
   type LocalDay
 } from './local-day';
 export { assertCents, formatCents } from './money';
+export {
+  ADJUSTMENT_NOTE_MAX_LENGTH,
+  DEFAULT_VAULT_PCT,
+  MANUAL_ADJUSTMENT_MAX_CENTS,
+  MANUAL_ADJUSTMENT_MIN_CENTS,
+  MIN_CASHOUT_MAX_CENTS,
+  MIN_CASHOUT_MIN_CENTS,
+  validateKidMoneyRulesInput,
+  validateManualAdjustmentInput,
+  validateVaultActionInput,
+  VAULT_PCT_MAX,
+  VAULT_PCT_MIN,
+  type KidMoneyRulesInput,
+  type ManualAdjustmentDirection,
+  type ManualAdjustmentInput,
+  type ValidatedKidMoneyRules,
+  type ValidatedManualAdjustment,
+  type ValidatedVaultAction,
+  type VaultActionInput
+} from './money-rules';
 export {
   CHORE_NAME_MAX_LENGTH,
   CHORE_NAME_MIN_LENGTH,
@@ -132,6 +228,54 @@ export {
   type Weekday
 } from './presets';
 export {
+  computeBeltProgressInfo,
+  computeKidProgression,
+  computeWeeklyProgressSummary,
+  isEarningLedgerEntry,
+  makeBeltCelebrationId,
+  recomputeDayRecordAfterHabitToggle,
+  type BeltProgressInfo,
+  type ComputeKidProgressionInput,
+  type ComputeWeeklyProgressSummaryInput,
+  type EarningLedgerEntryInput,
+  type HabitToggleDayUpdateInput,
+  type KidProgressionResult,
+  type WeeklyEarningsDayBucket,
+  type WeeklyLedgerEntryInput,
+  type WeeklyProgressSummary
+} from './progression';
+export {
+  computeKidDayRecord,
+  computeMissedOneTimePenalties,
+  computePaydayAllowances,
+  computePenaltyChargeCents,
+  computeUnprocessedEndedDays,
+  isValidRolloverJobStep,
+  makeDayRecordId,
+  makeJobRunId,
+  recomputeDayRecordAfterChoreMissed,
+  recomputeDayRecordTotals,
+  ROLLOVER_JOB_STEPS,
+  type ComputeKidDayRecordInput,
+  type ComputeMissedPenaltiesInput,
+  type ComputePaydayAllowancesInput,
+  type DayRecord,
+  type DayRecordItem,
+  type DayRecordItemOutcome,
+  type DayRecordItemSource,
+  type DayRecordTotals,
+  type MissedOneTimePenalty,
+  type PaydayAllowancePayment,
+  type RolloverAllowanceInput,
+  type RolloverChoreInput,
+  type RolloverCompletionInput,
+  type RolloverHabitCheckInput,
+  type RolloverHabitInput,
+  type RolloverJobStep,
+  type RolloverKidInput,
+  type UnprocessedEndedDaysInput
+} from './rollover';
+export {
   BOARD_PARENT_IDLE_TIMEOUT_MS,
   BOARD_VIEW_IDLE_TIMEOUT_MS,
   canAccessParentFeatures,
@@ -140,6 +284,7 @@ export {
   DEVICE_LINK_CODE_LENGTH,
   DEVICE_LINK_TTL_MS,
   evaluateProfileSwitch,
+  isBoardKidIdle,
   isBoardParentIdle,
   isSessionExpired,
   SESSION_TTL_DAYS,

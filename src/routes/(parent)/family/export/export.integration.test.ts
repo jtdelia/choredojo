@@ -86,6 +86,10 @@ describe('GET /family/export (integration)', () => {
     });
 
     await service.createDeviceLinkCode(setup.session, { lockedKidId: setup.kids[0].id });
+    await service.updateKidAllowance(setup.session, setup.kids[0].id, {
+      cents: 500,
+      payday: 5
+    });
 
     const response = await GET({
       locals: {
@@ -109,7 +113,12 @@ describe('GET /family/export (integration)', () => {
     const payload = JSON.parse(rawText) as {
       exportedAt: string;
       family: { name: string; timezone: string };
-      members: Array<{ name: string; role: string }>;
+      members: Array<{
+        id: string;
+        name: string;
+        role: string;
+        allowance: { cents: number; payday?: number };
+      }>;
       sessions: Array<{ kind: string }>;
       deviceLinks: Array<{ lockedKidId: string | null }>;
     };
@@ -117,6 +126,10 @@ describe('GET /family/export (integration)', () => {
     expect(payload.exportedAt).toBe('2026-06-15T18:00:00.000Z');
     expect(payload.family.name).toBe('The Dojos');
     expect(payload.members).toHaveLength(2);
+    expect(payload.members.find((m) => m.id === setup.kids[0].id)?.allowance).toEqual({
+      cents: 500,
+      payday: 5
+    });
     expect(payload.sessions.length).toBeGreaterThanOrEqual(1);
     expect(payload.deviceLinks).toHaveLength(1);
   });

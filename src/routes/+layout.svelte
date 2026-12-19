@@ -1,16 +1,23 @@
 <script lang="ts">
   import '../app.css';
-  import { goto, invalidateAll } from '$app/navigation';
+  import { goto, invalidateAll, onNavigate } from '$app/navigation';
   import { resolve } from '$app/paths';
   import type { Pathname } from '$app/types';
-  import { boardIdleTimeoutMs } from '$lib/board-idle-timeout';
-  import { startBoardIdleTimer } from '$lib/board-idle.svelte';
+  import { getBoardIdleTimeoutMs, startBoardIdleTimer } from '$lib/board-idle.svelte';
   import { startLiveUpdates, type LiveUpdatesController } from '$lib/live-updates.svelte';
+  import { runViewTransition } from '$lib/motion';
   import { lockBoardRequest, touchBoardActivityRequest } from '$lib/profile-actions';
   import type { LayoutData } from './$types';
   import type { Snippet } from 'svelte';
 
   let { data, children }: { data: LayoutData; children: Snippet } = $props();
+
+  onNavigate((navigation) => {
+    if (navigation.willUnload) {
+      return;
+    }
+    return runViewTransition(navigation.complete);
+  });
 
   let liveUpdatesController: LiveUpdatesController | null = null;
 
@@ -50,18 +57,21 @@
     }
 
     const isBoardParentUnlocked = data.session?.kind === 'board' && data.session.canAccessParent;
+    const timeoutMs = getBoardIdleTimeoutMs(isBoardParentUnlocked);
 
     const stop = startBoardIdleTimer({
-      timeoutMs: boardIdleTimeoutMs(isBoardParentUnlocked),
-      onActivity: isBoardParentUnlocked
-        ? async () => {
-            const result = await touchBoardActivityRequest();
-            if (result.ok && result.parentUnlocked === false) {
-              stop();
-              await invalidateAll();
-            }
-          }
-        : undefined,
+      timeoutMs,
+      onActivity: async () => {
+        const result = await touchBoardActivityRequest();
+        if (
+          result.ok &&
+          (result.activeMemberId === null ||
+            (isBoardParentUnlocked && result.parentUnlocked === false))
+        ) {
+          stop();
+          await goto(resolve('/board'), { invalidateAll: true });
+        }
+      },
       onIdle: async () => {
         const result = await lockBoardRequest();
         if (result.ok) {

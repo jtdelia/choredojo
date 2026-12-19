@@ -42,7 +42,9 @@ export type ApprovalApiPayload =
       action: 'convertWantRequestToChore';
       requestId: string;
       chore: ParsedChoreCreateInput;
-    };
+    }
+  | { action: 'approveCashout'; cashoutId: string }
+  | { action: 'denyCashout'; cashoutId: string };
 
 export type ApprovalActionName = ApprovalApiPayload['action'];
 
@@ -95,7 +97,9 @@ function isApprovalActionName(value: string): value is ApprovalActionName {
     value === 'approveAllCompletions' ||
     value === 'approveDidRequest' ||
     value === 'rejectRequest' ||
-    value === 'convertWantRequestToChore'
+    value === 'convertWantRequestToChore' ||
+    value === 'approveCashout' ||
+    value === 'denyCashout'
   );
 }
 
@@ -373,6 +377,22 @@ export function parseApprovalApiPayload(body: unknown): ParseApprovalApiPayloadR
           chore: validated.input
         }
       };
+    }
+
+    case 'approveCashout': {
+      const cashoutId = readRequiredId(record, 'cashoutId');
+      if (!cashoutId) {
+        return { ok: false, error: 'Cash-out ID is required.' };
+      }
+      return { ok: true, payload: { action: 'approveCashout', cashoutId } };
+    }
+
+    case 'denyCashout': {
+      const cashoutId = readRequiredId(record, 'cashoutId');
+      if (!cashoutId) {
+        return { ok: false, error: 'Cash-out ID is required.' };
+      }
+      return { ok: true, payload: { action: 'denyCashout', cashoutId } };
     }
 
     default:

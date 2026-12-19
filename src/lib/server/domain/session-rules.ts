@@ -70,6 +70,17 @@ export function isBoardParentIdle(parentUnlockedAt: string | null | undefined, n
   return now.getTime() - unlockedMs >= BOARD_PARENT_IDLE_TIMEOUT_MS;
 }
 
+export function isBoardKidIdle(lastSeenAt: string | null | undefined, now: Date): boolean {
+  if (!lastSeenAt) {
+    return true;
+  }
+  const lastSeenMs = Date.parse(lastSeenAt);
+  if (!Number.isFinite(lastSeenMs)) {
+    return true;
+  }
+  return now.getTime() - lastSeenMs >= BOARD_VIEW_IDLE_TIMEOUT_MS;
+}
+
 export function evaluateProfileSwitch(
   context: ProfileSwitchContext,
   target: ProfileSwitchTarget

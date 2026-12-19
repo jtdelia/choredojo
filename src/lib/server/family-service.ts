@@ -1,8 +1,25 @@
 import { randomUUID } from 'node:crypto';
 import { formatPinLockoutMessage } from '$lib/pin-lockout';
+import { createBadgesController } from './badges-service';
+import {
+  createBoardMethods,
+  type BoardServiceMethods,
+  type FamilyBoardChoreItemView,
+  type FamilyBoardChoreStatus,
+  type FamilyBoardHabitItemView,
+  type FamilyBoardKidColumnView,
+  type FamilyBoardTodayProgressView,
+  type FamilyBoardView
+} from './board-service';
+import {
+  createCashoutMethods,
+  type ApproveCashoutServiceResult,
+  type CashoutServiceMethods
+} from './cashout-service';
 import {
   createCoreLoopMethods,
   type ActiveKidAccessContext,
+  type ApprovalCashoutItemView,
   type ApprovalCompletionItemView,
   type ApprovalRequestItemView,
   type ApprovalsQueueView,
@@ -38,6 +55,74 @@ import {
   type UpdateChoreInput
 } from './core-loop-service';
 import {
+  createGoalsMethods,
+  type CreateKidGoalInput,
+  type DepositToKidGoalInput,
+  type DepositToKidGoalResult,
+  type GoalsServiceMethods,
+  type ListKidGoalsForParentOptions,
+  type MoveGoalMoneyToGoalInput,
+  type MoveGoalMoneyToGoalResult,
+  type MoveGoalMoneyToVaultInput,
+  type MoveGoalMoneyToVaultResult,
+  type ParentOnlyGoalAction,
+  type ParentUpdateGoalTargetInput,
+  type PayoutGoalInput,
+  type PayoutGoalResult,
+  type UpdateKidGoalInput
+} from './goals-service';
+import {
+  createHabitsMethods,
+  type ChorePrefillHabitView,
+  type CreateFamilyHabitInput,
+  type HabitsServiceMethods,
+  type ParentHabitItemView,
+  type ParentHabitsView,
+  type ParentHabitsViewOptions,
+  type ParentHabitWeekCellView,
+  type ParentHabitWeekDayView,
+  type ParentHabitWeekRowView,
+  type ParentKidHabitsView,
+  type ParentKidHabitWeekGridView,
+  type PastHabitCheckChangedEvent,
+  type ToggleHabitCheckResult
+} from './habits-service';
+import {
+  createMoneyAdminMethods,
+  type ManualAdjustmentCommandInput,
+  type ManualAdjustmentServiceResult,
+  type MoneyAdminServiceMethods,
+  type PayoutVaultServiceResult,
+  type ReleaseVaultServiceResult,
+  type VaultActionCommandInput
+} from './money-admin-service';
+import {
+  createProgressionController,
+  type KidProgressBadgeView,
+  type KidProgressBeltLadderStepView,
+  type KidProgressionUpdatedEvent,
+  type KidProgressView,
+  type ProgressionServiceMethods
+} from './progression-service';
+import {
+  createRolloverMethods,
+  type RolloverDayResult,
+  type RolloverLogger,
+  type RolloverProgressionHook,
+  type RolloverProgressionHookContext,
+  type RolloverResult,
+  type RolloverServiceMethods
+} from './rollover-service';
+import {
+  createWalletMethods,
+  type KidWalletGoalItemView,
+  type KidWalletLedgerEntryView,
+  type KidWalletPendingCashoutView,
+  type KidWalletSummaryView,
+  type KidWalletView,
+  type WalletServiceMethods
+} from './wallet-service';
+import {
   createGoogleIdTokenVerifier,
   generateDeviceLinkCode,
   generateSessionToken,
@@ -54,6 +139,7 @@ import {
 } from './auth';
 import {
   addLocalDays as shiftLocalDays,
+  ALLOWANCE_MAX_CENTS,
   assertValidAccentColor,
   assertValidAvatar,
   assertValidBeltLadder,
@@ -62,6 +148,7 @@ import {
   canAccessParentFeatures,
   computeDeviceLinkExpiry,
   computeSessionExpiry,
+  computeUnprocessedEndedDays,
   createSystemClock,
   DEFAULT_TIMEZONE,
   defaultAvatarFromName,
@@ -70,6 +157,7 @@ import {
   getPinLockoutStatus,
   getStarterChorePreset,
   getStarterHabitPreset,
+  isBoardKidIdle,
   isBoardParentIdle,
   isParentEmailAllowed,
   isSessionExpired,
@@ -77,7 +165,9 @@ import {
   resetPinLockout,
   resolveTimeZone,
   toLocalDay,
+  validateAllowanceInput,
   type AccentColorId,
+  type AllowanceInput,
   type BeltId,
   type BeltStep,
   type Clock,
@@ -97,6 +187,7 @@ import {
   type ExportedDocument,
   type FamilyRecord,
   type FamilyStore,
+  type GoalRecord,
   type HabitRecord,
   type MemberAllowance,
   type MemberRecord,
@@ -358,6 +449,7 @@ export interface FamilySettingsView {
   family: FamilyRecord;
   activeMembers: MemberView[];
   archivedMembers: MemberView[];
+  activeGoals: GoalRecord[];
   allowlistedParentEmails: string[];
   devices: DeviceSessionView[];
   beltLadder: BeltStep[];
@@ -386,6 +478,9 @@ export interface UpdateMemberInput {
   minCashoutCents?: number;
   allowNegative?: boolean;
 }
+
+export type UpdateKidAllowanceInput = AllowanceInput;
+export { ALLOWANCE_MAX_CENTS };
 
 export type SanitizedExportedMember = Omit<MemberRecord, 'pinHash'>;
 export type SanitizedExportedSession = Omit<SessionRecord, 'tokenHash'>;
@@ -485,6 +580,10 @@ export interface FamilyServiceDependencies {
   allowlistedParentEmails?: readonly string[];
   pinHashParams?: Partial<Argon2PinParams>;
   deviceLinkRateLimiter?: DeviceLinkRateLimiter;
+  onPastHabitCheckChanged?: (event: PastHabitCheckChangedEvent) => Promise<void>;
+  onProgressionDay?: RolloverProgressionHook;
+  onKidProgressionUpdated?: (event: KidProgressionUpdatedEvent) => Promise<void>;
+  logger?: RolloverLogger;
 }
 
 export type {
@@ -497,10 +596,19 @@ export type {
   ApproveCompletionServiceResult,
   ApproveCompletionTarget,
   ApproveDidRequestServiceResult,
+  BoardServiceMethods,
   ChoreFormInput,
+  ChorePrefillHabitView,
   ChorePrefillRequestView,
   CompletionVersionExpectation,
+  CreateFamilyHabitInput,
   CreateKidRequestInput,
+  FamilyBoardChoreItemView,
+  FamilyBoardChoreStatus,
+  FamilyBoardHabitItemView,
+  FamilyBoardKidColumnView,
+  FamilyBoardTodayProgressView,
+  FamilyBoardView,
   KidHomeBalanceTileView,
   KidHomeBeltTileView,
   KidHomeChoreItemView,
@@ -517,12 +625,73 @@ export type {
   ParentChorePendingChangeView,
   ParentChoresView,
   ParentChoresViewOptions,
+  ParentHabitItemView,
+  ParentHabitsView,
+  ParentHabitsViewOptions,
+  ParentHabitWeekCellView,
+  ParentHabitWeekDayView,
+  ParentHabitWeekRowView,
+  ParentKidHabitsView,
+  ParentKidHabitWeekGridView,
+  PastHabitCheckChangedEvent,
   PendingApprovalsCount,
-  UpdateChoreInput
+  ToggleHabitCheckResult,
+  UpdateChoreInput,
+  CreateKidGoalInput,
+  DepositToKidGoalInput,
+  DepositToKidGoalResult,
+  GoalsServiceMethods,
+  ListKidGoalsForParentOptions,
+  MoveGoalMoneyToGoalInput,
+  MoveGoalMoneyToGoalResult,
+  MoveGoalMoneyToVaultInput,
+  MoveGoalMoneyToVaultResult,
+  ParentOnlyGoalAction,
+  ParentUpdateGoalTargetInput,
+  PayoutGoalInput,
+  PayoutGoalResult,
+  UpdateKidGoalInput,
+  KidWalletGoalItemView,
+  KidWalletLedgerEntryView,
+  KidWalletPendingCashoutView,
+  KidWalletSummaryView,
+  KidWalletView,
+  ApprovalCashoutItemView,
+  ApproveCashoutServiceResult,
+  CashoutServiceMethods,
+  ManualAdjustmentCommandInput,
+  ManualAdjustmentServiceResult,
+  MoneyAdminServiceMethods,
+  PayoutVaultServiceResult,
+  ReleaseVaultServiceResult,
+  KidProgressBadgeView,
+  KidProgressBeltLadderStepView,
+  KidProgressionUpdatedEvent,
+  KidProgressView,
+  ProgressionServiceMethods,
+  RolloverDayResult,
+  RolloverLogger,
+  RolloverProgressionHook,
+  RolloverProgressionHookContext,
+  RolloverResult,
+  RolloverServiceMethods,
+  VaultActionCommandInput,
+  WalletServiceMethods
 };
 
-export interface FamilyService extends CoreLoopServiceMethods {
+export interface FamilyService
+  extends
+    CoreLoopServiceMethods,
+    BoardServiceMethods,
+    HabitsServiceMethods,
+    WalletServiceMethods,
+    GoalsServiceMethods,
+    CashoutServiceMethods,
+    MoneyAdminServiceMethods,
+    RolloverServiceMethods,
+    ProgressionServiceMethods {
   getFamilyStatus(): Promise<FamilyStatus>;
+  getFamilyStatusWithCatchUp(): Promise<FamilyStatus>;
   getRevision(): Promise<FamilyRevision>;
   addLocalDays(day: LocalDay, deltaDays: number): LocalDay;
   formatCents(cents: number): string;
@@ -545,6 +714,11 @@ export interface FamilyService extends CoreLoopServiceMethods {
     session: SessionContext | null | undefined,
     memberId: string,
     input: UpdateMemberInput
+  ): Promise<MemberView>;
+  updateKidAllowance(
+    session: SessionContext | null | undefined,
+    kidId: string,
+    input: UpdateKidAllowanceInput
   ): Promise<MemberView>;
   archiveKid(session: SessionContext | null | undefined, kidId: string): Promise<MemberView>;
   permanentlyDeleteArchivedKid(
@@ -859,7 +1033,10 @@ function toMemberView(record: MemberRecord, now: Date): MemberView {
       now
     ),
     celebrationsOn: record.celebrationsOn,
-    allowance: { ...record.allowance },
+    allowance:
+      record.allowance.cents > 0 && record.allowance.payday !== undefined
+        ? { cents: record.allowance.cents, payday: record.allowance.payday }
+        : { cents: 0 },
     vaultPct: record.vaultPct,
     minCashoutCents: record.minCashoutCents,
     allowNegative: record.allowNegative,
@@ -1113,6 +1290,18 @@ export function createFamilyService(deps: FamilyServiceDependencies): FamilyServ
       );
     }
 
+    if (storedSession.kind === 'board' && isBoardKidIdle(storedSession.lastSeenAt, now)) {
+      const updateSession = requireStoreMethod(deps.store, 'updateSession');
+      await updateSession(storedSession.tokenHash, {
+        activeMemberId: null,
+        parentUnlockedAt: null
+      });
+      throw new FamilyServiceError(
+        'forbidden',
+        'Kid profile on this family board has timed out. Please enter your PIN again.'
+      );
+    }
+
     return {
       storedSession,
       kid: active,
@@ -1120,6 +1309,27 @@ export function createFamilyService(deps: FamilyServiceDependencies): FamilyServ
       today: toLocalDay(now, family.timezone)
     };
   }
+
+  const badges = createBadgesController({
+    store: deps.store,
+    createError: (code, message) => new FamilyServiceError(code, message),
+    requireStoreMethod: (method) => requireStoreMethod(deps.store, method)
+  });
+
+  const progression = createProgressionController({
+    store: deps.store,
+    clock: deps.clock,
+    createError: (code, message) => new FamilyServiceError(code, message),
+    requireStoreMethod: (method) => requireStoreMethod(deps.store, method),
+    requireActiveKidAccess,
+    tryParentAccess,
+    onKidProgressionUpdated: async (event) => {
+      await badges.handleKidProgressionUpdated(event);
+      if (deps.onKidProgressionUpdated) {
+        await deps.onKidProgressionUpdated(event);
+      }
+    }
+  });
 
   const coreLoop = createCoreLoopMethods({
     store: deps.store,
@@ -1130,11 +1340,112 @@ export function createFamilyService(deps: FamilyServiceDependencies): FamilyServ
     requireParentAccess,
     requireActiveKidAccess,
     tryParentAccess,
+    toMemberView,
+    onChoreChecked: async (event) => {
+      await badges.handleChoreChecked(event);
+    },
+    onKidEarnedMoney: async (event) => {
+      await badges.handleKidEarnedMoney(event);
+    },
+    onPastDayCompletionSentBack: async (event) => {
+      await progression.recalculateKidProgression(event.kidId, event.now);
+    }
+  });
+
+  const habits = createHabitsMethods({
+    store: deps.store,
+    clock: deps.clock,
+    createError: (code, message) => new FamilyServiceError(code, message),
+    requireStoreMethod: (method) => requireStoreMethod(deps.store, method),
+    requireParentAccess,
+    requireActiveKidAccess,
+    toMemberView,
+    onPastHabitCheckChanged: async (event) => {
+      await progression.handlePastHabitCheckChanged(event);
+      if (deps.onPastHabitCheckChanged) {
+        await deps.onPastHabitCheckChanged(event);
+      }
+    }
+  });
+
+  const wallet = createWalletMethods({
+    store: deps.store,
+    clock: deps.clock,
+    createError: (code, message) => new FamilyServiceError(code, message),
+    requireStoreMethod: (method) => requireStoreMethod(deps.store, method),
+    requireActiveKidAccess,
+    tryParentAccess
+  });
+
+  const goals = createGoalsMethods({
+    store: deps.store,
+    clock: deps.clock,
+    createError: (code, message) => new FamilyServiceError(code, message),
+    requireStoreMethod: (method) => requireStoreMethod(deps.store, method),
+    requireLiveSession,
+    requireParentAccess,
+    requireActiveKidAccess,
+    toMemberView,
+    onKidGoalBalanceChanged: async (event) => {
+      await badges.handleKidGoalBalanceChanged(event);
+    }
+  });
+
+  const cashout = createCashoutMethods({
+    store: deps.store,
+    clock: deps.clock,
+    createError: (code, message) => new FamilyServiceError(code, message),
+    requireStoreMethod: (method) => requireStoreMethod(deps.store, method),
+    requireActiveKidAccess,
+    requireParentAccess,
     toMemberView
+  });
+
+  const moneyAdmin = createMoneyAdminMethods({
+    store: deps.store,
+    clock: deps.clock,
+    createError: (code, message) => new FamilyServiceError(code, message),
+    requireStoreMethod: (method) => requireStoreMethod(deps.store, method),
+    requireParentAccess,
+    toMemberView
+  });
+
+  const rollover = createRolloverMethods({
+    store: deps.store,
+    clock: deps.clock,
+    fallbackTimezone,
+    requireStoreMethod: (method) => requireStoreMethod(deps.store, method),
+    reconcileFamilyLedgers: coreLoop.reconcileFamilyLedgers,
+    onProgressionDay: async (hookCtx) => {
+      await progression.handleRolloverProgressionDay(hookCtx);
+      if (deps.onProgressionDay) {
+        await deps.onProgressionDay(hookCtx);
+      }
+    },
+    onAllowancePaid: async (event) => {
+      await badges.handleKidEarnedMoney({ kidId: event.kidId, now: event.now });
+    },
+    logger: deps.logger
+  });
+
+  const board = createBoardMethods({
+    store: deps.store,
+    clock: deps.clock,
+    createError: (code, message) => new FamilyServiceError(code, message),
+    requireStoreMethod: (method) => requireStoreMethod(deps.store, method),
+    requireLiveSession
   });
 
   return {
     ...coreLoop,
+    ...board,
+    ...habits,
+    ...wallet,
+    ...goals,
+    ...cashout,
+    ...moneyAdmin,
+    ...rollover,
+    ...progression.serviceMethods,
     async getFamilyStatus(): Promise<FamilyStatus> {
       const family = await deps.store.getFamily();
       const now = deps.clock.now();
@@ -1159,6 +1470,56 @@ export function createFamilyService(deps: FamilyServiceDependencies): FamilyServ
         },
         timezone: family.timezone,
         localDay: toLocalDay(now, family.timezone)
+      };
+    },
+
+    async getFamilyStatusWithCatchUp(): Promise<FamilyStatus> {
+      const family = await deps.store.getFamily();
+      const now = deps.clock.now();
+
+      if (!family) {
+        return {
+          setupNeeded: true,
+          family: null,
+          timezone: fallbackTimezone,
+          localDay: toLocalDay(now, fallbackTimezone)
+        };
+      }
+
+      assertValidTimeZone(family.timezone);
+      const localDay = toLocalDay(now, family.timezone);
+      const unprocessed = computeUnprocessedEndedDays({
+        today: localDay,
+        timezone: family.timezone,
+        lastRolledOverDate: family.lastRolledOverDate,
+        familyCreatedAt: family.createdAt
+      });
+
+      if (unprocessed.length === 0) {
+        return {
+          setupNeeded: false,
+          family: {
+            name: family.name,
+            timezone: family.timezone,
+            rev: family.rev
+          },
+          timezone: family.timezone,
+          localDay
+        };
+      }
+
+      await rollover.rolloverToNow();
+      const refreshed = (await deps.store.getFamily()) ?? family;
+
+      return {
+        setupNeeded: false,
+        family: {
+          name: refreshed.name,
+          timezone: refreshed.timezone,
+          rev: refreshed.rev
+        },
+        timezone: refreshed.timezone,
+        localDay
       };
     },
 
@@ -1411,6 +1772,9 @@ export function createFamilyService(deps: FamilyServiceDependencies): FamilyServ
                 activeRole = 'parent';
                 patch.parentUnlockedAt = nowIso;
               }
+            } else if (isBoardKidIdle(record.lastSeenAt, now)) {
+              patch.activeMemberId = null;
+              patch.parentUnlockedAt = null;
             } else {
               activeRole = 'kid';
             }
@@ -1641,11 +2005,18 @@ export function createFamilyService(deps: FamilyServiceDependencies): FamilyServ
 
       const listMembers = requireStoreMethod(deps.store, 'listMembers');
       const listSessions = requireStoreMethod(deps.store, 'listSessions');
+      const listGoalsFn =
+        typeof deps.store.listGoals === 'function' ? deps.store.listGoals.bind(deps.store) : null;
 
-      const [allMembers, allSessions] = await Promise.all([
+      const [allMembers, allSessions, rawActiveGoals] = await Promise.all([
         listMembers({ includeArchived: true }),
-        listSessions()
+        listSessions(),
+        listGoalsFn ? listGoalsFn({ includeArchived: false }) : Promise.resolve([])
       ]);
+
+      const activeGoals = [...rawActiveGoals].sort(
+        (a, b) => a.name.localeCompare(b.name, 'en-US') || a.id.localeCompare(b.id)
+      );
 
       const sortMembers = (a: MemberView, b: MemberView) => {
         if (a.role !== b.role) {
@@ -1681,6 +2052,7 @@ export function createFamilyService(deps: FamilyServiceDependencies): FamilyServ
         },
         activeMembers,
         archivedMembers,
+        activeGoals,
         allowlistedParentEmails: [...allowlistedParentEmails],
         devices,
         beltLadder: family.beltLadder.map((step) => ({ ...step }))
@@ -1807,6 +2179,61 @@ export function createFamilyService(deps: FamilyServiceDependencies): FamilyServ
       }
     },
 
+    async updateKidAllowance(
+      session: SessionContext | null | undefined,
+      kidId: string,
+      input: UpdateKidAllowanceInput
+    ): Promise<MemberView> {
+      const now = deps.clock.now();
+      await requireParentAccess(session, now);
+
+      const trimmedId = typeof kidId === 'string' ? kidId.trim() : '';
+      if (trimmedId.length === 0) {
+        throw new FamilyServiceError('validation_error', 'Kid ID is required.');
+      }
+
+      let allowance: MemberAllowance;
+      try {
+        allowance = validateAllowanceInput(input);
+      } catch (error) {
+        throw new FamilyServiceError(
+          'validation_error',
+          error instanceof Error ? error.message : 'Invalid allowance settings.'
+        );
+      }
+
+      const getMember = requireStoreMethod(deps.store, 'getMember');
+      const existing = await getMember(trimmedId);
+      if (!existing) {
+        throw new FamilyServiceError('not_found', `Kid "${trimmedId}" does not exist.`);
+      }
+      if (existing.role !== 'kid') {
+        throw new FamilyServiceError(
+          'validation_error',
+          'Allowance can only be configured for a kid.'
+        );
+      }
+      if (existing.archivedAt !== undefined) {
+        throw new FamilyServiceError('conflict', 'Cannot update allowance for an archived kid.');
+      }
+
+      const updateMember = requireStoreMethod(deps.store, 'updateMember');
+      try {
+        const updated = await updateMember(trimmedId, { allowance });
+        return toMemberView(updated, now);
+      } catch (error) {
+        if (error instanceof StoreError) {
+          if (error.code === 'member_not_found') {
+            throw new FamilyServiceError('not_found', error.message);
+          }
+          if (error.code === 'family_not_found') {
+            throw new FamilyServiceError('setup_required', error.message);
+          }
+        }
+        throw error;
+      }
+    },
+
     async archiveKid(
       session: SessionContext | null | undefined,
       kidId: string
@@ -1875,10 +2302,20 @@ export function createFamilyService(deps: FamilyServiceDependencies): FamilyServ
       timezone: string
     ): Promise<FamilyRecord> {
       const now = deps.clock.now();
-      await requireParentAccess(session, now);
+      const { family } = await requireParentAccess(session, now);
 
       const validTimezone = validateTimezoneOrThrow(timezone);
       const updateFamilySettings = requireStoreMethod(deps.store, 'updateFamilySettings');
+      if (family.lastRolledOverDate === undefined && family.createdAt !== undefined) {
+        const createdInstant = new Date(family.createdAt);
+        if (!Number.isNaN(createdInstant.getTime())) {
+          const createdLocalDay = toLocalDay(createdInstant, family.timezone);
+          return updateFamilySettings({
+            timezone: validTimezone,
+            lastRolledOverDate: shiftLocalDays(createdLocalDay, -1)
+          });
+        }
+      }
       return updateFamilySettings({ timezone: validTimezone });
     },
 
@@ -1891,7 +2328,12 @@ export function createFamilyService(deps: FamilyServiceDependencies): FamilyServ
 
       const validLadder = validateBeltLadderOrThrow(ladder);
       const updateFamilySettings = requireStoreMethod(deps.store, 'updateFamilySettings');
-      return updateFamilySettings({ beltLadder: validLadder });
+      const updatedFamily = await updateFamilySettings({ beltLadder: validLadder });
+      const promoted = await progression.evaluateBeltsForFamily(updatedFamily, now);
+      if (promoted) {
+        return (await deps.store.getFamily()) ?? updatedFamily;
+      }
+      return updatedFamily;
     },
 
     async exportFamilyData(

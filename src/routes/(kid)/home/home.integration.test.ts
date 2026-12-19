@@ -727,4 +727,121 @@ describe('/home server load, actions, and /api/kid/home (integration)', () => {
     const toggleJson = (await toggleRes.json()) as { ok: boolean; celebrationsOn: boolean };
     expect(toggleJson).toMatchObject({ ok: true, celebrationsOn: false });
   });
+
+  it('checks and unchecks today habits via /api/kid/home and /home action, updates Today progress ring, and enforces kid scoping', async () => {
+    const store = createFamilyStore(getTestFirestore());
+    const { service } = createHarness();
+    const { parentSession, riley, rileySession, samSession } = await seedFamilyWithTwoKids(service);
+
+    const habitsView = await service.getParentHabitsView(parentSession);
+    const makeBed = habitsView.pool.find((h) => h.name === 'Make bed')!;
+    const feedPet = habitsView.pool.find((h) => h.name === 'Feed pet')!;
+    await service.setKidHabits(parentSession, riley.id, [makeBed.id]);
+
+    await service.createChore(parentSession, {
+      name: 'Wipe table',
+      icon: 'table',
+      rewardCents: 50,
+      mode: 'each',
+      kidIds: [riley.id],
+      repeat: 'daily'
+    });
+
+    // Initial Today ring: 1 chore + 1 habit = 2 due, 0 done
+    const beforeLoad = await load({
+      locals: { familyService: service, session: rileySession }
+    } as Parameters<typeof load>[0]);
+    expect(beforeLoad?.home?.todayTile).toMatchObject({ doneCount: 0, dueCount: 2 });
+    expect(beforeLoad?.home?.habits).toEqual([
+      { id: makeBed.id, name: 'Make bed', icon: makeBed.icon, checked: false }
+    ]);
+
+    // Check habit via JSON API
+    const checkRes = await kidHomeApiPost(
+      makeJsonApiEvent({
+        service,
+        session: rileySession,
+        body: { action: 'toggleHabit', habitId: makeBed.id, checked: true }
+      })
+    );
+    expect(checkRes.status).toBe(200);
+    const checkJson = (await checkRes.json()) as {
+      ok: boolean;
+      habitCheck: { habitId: string; checked: boolean };
+    };
+    expect(checkJson).toMatchObject({
+      ok: true,
+      habitCheck: { habitId: makeBed.id, checked: true }
+    });
+
+    // Today ring updates to 1 of 2 done and balance remains $0.00
+    const afterCheckLoad = await load({
+      locals: { familyService: service, session: rileySession }
+    } as Parameters<typeof load>[0]);
+    expect(afterCheckLoad?.home?.todayTile).toMatchObject({ doneCount: 1, dueCount: 2 });
+    expect(afterCheckLoad?.home?.habits[0]?.checked).toBe(true);
+    expect(afterCheckLoad?.home?.balanceTile.balanceCents).toBe(0);
+
+    // Invalid boolean checked -> 400
+    const badCheckRes = await kidHomeApiPost(
+      makeJsonApiEvent({
+        service,
+        session: rileySession,
+        body: { action: 'toggleHabit', habitId: makeBed.id, checked: 'yes' }
+      })
+    );
+    expect(badCheckRes.status).toBe(400);
+
+    // Unassigned habit -> 403; Sam cannot check Riley's habit -> 403; parent session -> 403
+    const unassignedRes = await kidHomeApiPost(
+      makeJsonApiEvent({
+        service,
+        session: rileySession,
+        body: { action: 'toggleHabit', habitId: feedPet.id, checked: true }
+      })
+    );
+    expect(unassignedRes.status).toBe(403);
+
+    const samRes = await kidHomeApiPost(
+      makeJsonApiEvent({
+        service,
+        session: samSession,
+        body: { action: 'toggleHabit', habitId: makeBed.id, checked: true }
+      })
+    );
+    expect(samRes.status).toBe(403);
+
+    const parentRes = await kidHomeApiPost(
+      makeJsonApiEvent({
+        service,
+        session: parentSession,
+        body: { action: 'toggleHabit', habitId: makeBed.id, checked: true }
+      })
+    );
+    expect(parentRes.status).toBe(403);
+
+    // Uncheck habit via form action
+    const uncheckAction = await actions.toggleHabit(
+      makeActionEvent({
+        service,
+        session: rileySession,
+        fields: { habitId: makeBed.id, checked: 'false' }
+      })
+    );
+    expect(isActionFailure(uncheckAction)).toBe(false);
+    expect(uncheckAction).toMatchObject({
+      action: 'toggleHabit',
+      success: true,
+      habitCheck: { habitId: makeBed.id, checked: false }
+    });
+
+    const afterUncheckLoad = await load({
+      locals: { familyService: service, session: rileySession }
+    } as Parameters<typeof load>[0]);
+    expect(afterUncheckLoad?.home?.todayTile).toMatchObject({ doneCount: 0, dueCount: 2 });
+    expect(afterUncheckLoad?.home?.habits[0]?.checked).toBe(false);
+
+    // Zero ledger entries
+    expect(await store.listLedgerEntries()).toEqual([]);
+  });
 });

@@ -2,17 +2,24 @@ import type {
   AccentColorId,
   BeltId,
   BeltStep,
+  CashoutStatus,
   ChoreMode,
   ChoreRepeat,
   CompletionStatus,
+  DayRecord,
+  DayRecordItem,
+  DayRecordItemOutcome,
+  DayRecordItemSource,
   LedgerEntryKind,
   LedgerPlace,
   LocalDay,
+  ManualAdjustmentDirection,
   MemberRole,
   PendingChoreAssignment,
   PinLockoutState,
   RequestKind,
   RequestStatus,
+  RolloverJobStep,
   SessionKind,
   StarterChorePreset,
   StarterHabitPreset,
@@ -50,17 +57,38 @@ export type StoreErrorCode =
   | 'chore_not_found'
   | 'chore_not_due'
   | 'chore_not_assigned'
+  | 'habit_not_found'
+  | 'habit_archived'
+  | 'habit_not_assigned'
+  | 'habit_limit_exceeded'
   | 'completion_not_found'
   | 'completion_already_exists'
   | 'completion_already_claimed'
   | 'completion_not_owner'
   | 'completion_not_pending'
   | 'completion_stale'
+  | 'completion_cannot_redo'
   | 'request_not_found'
   | 'request_not_owner'
   | 'request_not_pending'
   | 'request_wrong_kind'
+  | 'goal_not_found'
+  | 'goal_not_owner'
+  | 'goal_archived'
+  | 'goal_target_below_balance'
+  | 'goal_already_reached'
+  | 'goal_same_target'
+  | 'goal_different_kid'
+  | 'insufficient_goal_balance'
+  | 'goal_empty'
+  | 'insufficient_available'
+  | 'cashout_not_found'
+  | 'cashout_not_pending'
+  | 'cashout_below_minimum'
+  | 'cashout_exceeds_available'
   | 'ledger_entry_already_exists'
+  | 'insufficient_vault_balance'
+  | 'negative_balance_not_allowed'
   | 'session_not_found'
   | 'device_link_already_exists'
   | 'device_link_not_found'
@@ -151,10 +179,12 @@ export interface CompletionRecord {
   mode: ChoreMode;
   status: CompletionStatus;
   rewardCents: number;
+  penaltyCents?: number;
   submittedAt: string;
   decidedAt?: string;
   decidedBy?: string;
   reason?: string;
+  cannotRedo?: boolean;
 }
 
 export interface RequestRecord {
@@ -192,6 +222,17 @@ export interface GoalRecord {
   targetCents: number;
   balanceCents: number;
   archivedAt?: string;
+}
+
+export interface CashoutRecord {
+  id: string;
+  kidId: string;
+  amountCents: number;
+  vaultShareCents: number;
+  status: CashoutStatus;
+  createdAt: string;
+  decidedAt?: string;
+  decidedBy?: string;
 }
 
 export type CelebrationKind = 'approval' | 'badge' | 'belt';
@@ -237,6 +278,34 @@ export interface HabitRecord {
   icon: string;
   starter: boolean;
   archivedAt?: string;
+}
+
+export interface HabitCheckRecord {
+  id: string;
+  kidId: string;
+  habitId: string;
+  date: LocalDay;
+  checkedAt: string;
+  checkedBy: string;
+}
+
+export interface SetHabitCheckInput {
+  kidId: string;
+  habitId: string;
+  date: LocalDay;
+  checked: boolean;
+  checkedBy: string;
+  checkedAt: string;
+}
+
+export interface SetHabitCheckResult {
+  id: string;
+  kidId: string;
+  habitId: string;
+  date: LocalDay;
+  checked: boolean;
+  changed: boolean;
+  record: HabitCheckRecord | null;
 }
 
 export interface SessionRecord {
@@ -419,6 +488,7 @@ export interface SendBackCompletionInput {
   completionId: string;
   decidedBy: string;
   decidedAt: string;
+  today?: LocalDay;
   reason?: string;
   expectedSubmittedAt?: string;
   expectedKidId?: string;
@@ -501,6 +571,178 @@ export interface ListGoalsOptions {
   includeArchived?: boolean;
 }
 
+export interface ListCashoutsOptions {
+  kidId?: string;
+  status?: CashoutStatus;
+}
+
+export interface CreateGoalInput {
+  id?: string;
+  kidId: string;
+  name: string;
+  targetCents: number;
+}
+
+export interface UpdateGoalInput {
+  goalId: string;
+  kidId?: string;
+  name?: string;
+  targetCents?: number;
+  allowTargetBelowBalance?: boolean;
+}
+
+export interface DepositToGoalInput {
+  goalId: string;
+  kidId: string;
+  amountCents: number;
+  at: string;
+  by?: string;
+  depositId?: string;
+  note?: string;
+}
+
+export interface DepositToGoalResult {
+  goal: GoalRecord;
+  member: MemberRecord;
+  depositedCents: number;
+  availableBeforeCents: number;
+  remainingBeforeCents: number;
+  spendableLedgerEntry: LedgerEntryRecord;
+  goalLedgerEntry: LedgerEntryRecord;
+}
+
+export interface MoveGoalMoneyToGoalStoreInput {
+  sourceGoalId: string;
+  targetGoalId: string;
+  amountCents: number;
+  by: string;
+  at: string;
+  transferId?: string;
+  note?: string;
+}
+
+export interface MoveGoalMoneyToGoalStoreResult {
+  sourceGoal: GoalRecord;
+  targetGoal: GoalRecord;
+  sourceLedgerEntry: LedgerEntryRecord;
+  targetLedgerEntry: LedgerEntryRecord;
+}
+
+export interface MoveGoalMoneyToVaultStoreInput {
+  goalId: string;
+  amountCents: number;
+  by: string;
+  at: string;
+  transferId?: string;
+  note?: string;
+}
+
+export interface MoveGoalMoneyToVaultStoreResult {
+  goal: GoalRecord;
+  member: MemberRecord;
+  goalLedgerEntry: LedgerEntryRecord;
+  vaultLedgerEntry: LedgerEntryRecord;
+}
+
+export interface PayoutGoalStoreInput {
+  goalId: string;
+  archiveAfter?: boolean;
+  by: string;
+  at: string;
+  payoutId?: string;
+  note?: string;
+}
+
+export interface PayoutGoalStoreResult {
+  goal: GoalRecord;
+  paidOutCents: number;
+  ledgerEntry: LedgerEntryRecord;
+}
+
+export interface ArchiveGoalStoreInput {
+  goalId: string;
+  by: string;
+  archivedAt: string;
+}
+
+export interface RequestCashoutInput {
+  id?: string;
+  kidId: string;
+  amountCents: number;
+  createdAt: string;
+}
+
+export interface ApproveCashoutInput {
+  cashoutId: string;
+  decidedBy: string;
+  decidedAt: string;
+}
+
+export interface ApproveCashoutResult {
+  cashout: CashoutRecord;
+  kidCashCents: number;
+  spendableLedgerEntry: LedgerEntryRecord;
+  vaultLedgerEntry: LedgerEntryRecord | null;
+  member: MemberRecord;
+}
+
+export interface DenyCashoutInput {
+  cashoutId: string;
+  decidedBy: string;
+  decidedAt: string;
+}
+
+export interface UpdateKidMoneyRulesInput {
+  kidId: string;
+  vaultPct: number;
+  minCashoutCents: number;
+  allowNegative: boolean;
+}
+
+export interface ReleaseVaultToSpendableInput {
+  kidId: string;
+  amountCents: number;
+  by: string;
+  at: string;
+  operationId?: string;
+  note?: string;
+}
+
+export interface ReleaseVaultToSpendableResult {
+  member: MemberRecord;
+  vaultOutEntry: LedgerEntryRecord;
+  spendableInEntry: LedgerEntryRecord;
+}
+
+export interface PayoutVaultInput {
+  kidId: string;
+  amountCents: number;
+  by: string;
+  at: string;
+  operationId?: string;
+  note?: string;
+}
+
+export interface PayoutVaultResult {
+  member: MemberRecord;
+  ledgerEntry: LedgerEntryRecord;
+}
+
+export interface ApplyManualAdjustmentInput {
+  kidId: string;
+  direction: ManualAdjustmentDirection;
+  amountCents: number;
+  note: string;
+  by: string;
+  at: string;
+  operationId?: string;
+}
+
+export interface ApplyManualAdjustmentResult {
+  member: MemberRecord;
+  ledgerEntry: LedgerEntryRecord;
+}
+
 export interface CreateHabitInput {
   id?: string;
   name: string;
@@ -580,6 +822,117 @@ export type CompletePinSwitchResult =
       member: MemberRecord | null;
     };
 
+export type { DayRecord, DayRecordItem, DayRecordItemOutcome, DayRecordItemSource };
+
+export interface JobRunRecord {
+  id: string;
+  step: RolloverJobStep;
+  date: LocalDay;
+  ranAt: string;
+}
+
+export interface RecordJobRunInput {
+  step: RolloverJobStep;
+  date: LocalDay;
+  ranAt: string;
+}
+
+export interface RecordJobRunResult {
+  record: JobRunRecord;
+  created: boolean;
+}
+
+export interface WriteDayRecordResult {
+  record: DayRecord;
+  created: boolean;
+}
+
+export interface ListDayRecordsOptions {
+  startDate?: LocalDay;
+  endDate?: LocalDay;
+}
+
+export interface ChargeMissedPenaltyInput {
+  choreId: string;
+  choreName: string;
+  kidId: string;
+  date: LocalDay;
+  penaltyCents: number;
+  at: string;
+}
+
+export interface ChargeMissedPenaltyResult {
+  ledgerEntry: LedgerEntryRecord | null;
+  member: MemberRecord;
+  chargedCents: number;
+  created: boolean;
+}
+
+export interface PayAllowanceInput {
+  kidId: string;
+  date: LocalDay;
+  amountCents: number;
+  at: string;
+}
+
+export interface PayAllowanceResult {
+  ledgerEntry: LedgerEntryRecord | null;
+  member: MemberRecord;
+  paidCents: number;
+  created: boolean;
+}
+
+export interface AdvanceLastRolledOverDateResult {
+  family: FamilyRecord;
+  advanced: boolean;
+}
+
+export interface BeltCelebrationInput {
+  id: string;
+  belt: BeltId;
+  beltName: string;
+  previousBelt: BeltId;
+  perfectDays: number;
+  createdAt: string;
+}
+
+export interface BadgeCelebrationInput {
+  id: string;
+  payload: Record<string, unknown>;
+  createdAt: string;
+}
+
+export interface ApplyKidProgressionInput {
+  kidId: string;
+  perfectDays: number;
+  streak: MemberStreak;
+  belt: BeltId;
+  beltCelebration?: BeltCelebrationInput;
+  newBadges?: Record<string, string>;
+  badgeCelebrations?: readonly BadgeCelebrationInput[];
+}
+
+export interface ApplyKidProgressionResult {
+  member: MemberRecord;
+  changed: boolean;
+  beltCelebrationCreated: boolean;
+  beltCelebration: CelebrationRecord | null;
+  badgeCelebrationsCreated: CelebrationRecord[];
+}
+
+export interface AwardKidBadgesInput {
+  kidId: string;
+  newBadges: Readonly<Record<string, string>>;
+  badgeCelebrations: readonly BadgeCelebrationInput[];
+}
+
+export interface AwardKidBadgesResult {
+  member: MemberRecord;
+  awardedKeys: string[];
+  badgeCelebrationsCreated: CelebrationRecord[];
+  changed: boolean;
+}
+
 export interface FamilyStore {
   // Family & live-update revision
   getFamily(): Promise<FamilyRecord | null>;
@@ -603,12 +956,23 @@ export interface FamilyStore {
   // Chores & habits
   getChore(choreId: string): Promise<ChoreRecord | null>;
   listChores(options?: { includeArchived?: boolean }): Promise<ChoreRecord[]>;
-  listHabits(): Promise<HabitRecord[]>;
+  getHabit(habitId: string): Promise<HabitRecord | null>;
+  listHabits(options?: { includeArchived?: boolean }): Promise<HabitRecord[]>;
   createChore(input: CreateChoreInput): Promise<ChoreRecord>;
   updateChore(choreId: string, patch: UpdateChorePatch): Promise<ChoreRecord>;
   setChoreEnabled(choreId: string, enabled: boolean): Promise<ChoreRecord>;
   archiveChore(choreId: string, archivedAt: string): Promise<ChoreRecord>;
   createHabit(input: CreateHabitInput): Promise<HabitRecord>;
+  archiveHabit(habitId: string, archivedAt: string): Promise<HabitRecord>;
+  ensureStarterHabits(presets: readonly StarterHabitPreset[]): Promise<HabitRecord[]>;
+  setKidHabits(kidId: string, habitIds: readonly string[]): Promise<MemberRecord>;
+  setHabitCheck(input: SetHabitCheckInput): Promise<SetHabitCheckResult>;
+  listHabitChecksForKidInRange(
+    kidId: string,
+    startDate: LocalDay,
+    endDate: LocalDay
+  ): Promise<HabitCheckRecord[]>;
+  listHabitChecksInRange(startDate: LocalDay, endDate: LocalDay): Promise<HabitCheckRecord[]>;
 
   // Completions
   getCompletion(completionId: string): Promise<CompletionRecord | null>;
@@ -640,9 +1004,36 @@ export interface FamilyStore {
     seenAt: string
   ): Promise<number>;
 
-  // Ledger & goals read queries
+  // Goals
+  getGoal(goalId: string): Promise<GoalRecord | null>;
+  createGoal(input: CreateGoalInput): Promise<GoalRecord>;
+  updateGoal(input: UpdateGoalInput): Promise<GoalRecord>;
+  depositToGoal(input: DepositToGoalInput): Promise<DepositToGoalResult>;
+  moveGoalMoneyToGoal(
+    input: MoveGoalMoneyToGoalStoreInput
+  ): Promise<MoveGoalMoneyToGoalStoreResult>;
+  moveGoalMoneyToVault(
+    input: MoveGoalMoneyToVaultStoreInput
+  ): Promise<MoveGoalMoneyToVaultStoreResult>;
+  payoutGoal(input: PayoutGoalStoreInput): Promise<PayoutGoalStoreResult>;
+  archiveGoal(input: ArchiveGoalStoreInput): Promise<GoalRecord>;
+
+  // Ledger, goals & cashouts
   listLedgerEntries(options?: ListLedgerEntriesOptions): Promise<LedgerEntryRecord[]>;
   listGoals(options?: ListGoalsOptions): Promise<GoalRecord[]>;
+  getCashout(cashoutId: string): Promise<CashoutRecord | null>;
+  listCashouts(options?: ListCashoutsOptions): Promise<CashoutRecord[]>;
+  requestCashout(input: RequestCashoutInput): Promise<CashoutRecord>;
+  approveCashout(input: ApproveCashoutInput): Promise<ApproveCashoutResult>;
+  denyCashout(input: DenyCashoutInput): Promise<CashoutRecord>;
+
+  // Parent money rules, Vault actions & manual adjustments
+  updateKidMoneyRules(input: UpdateKidMoneyRulesInput): Promise<MemberRecord>;
+  releaseVaultToSpendable(
+    input: ReleaseVaultToSpendableInput
+  ): Promise<ReleaseVaultToSpendableResult>;
+  payoutVault(input: PayoutVaultInput): Promise<PayoutVaultResult>;
+  applyManualAdjustment(input: ApplyManualAdjustmentInput): Promise<ApplyManualAdjustmentResult>;
 
   // Sessions
   createSession(input: CreateSessionInput): Promise<SessionRecord>;
@@ -663,6 +1054,23 @@ export interface FamilyStore {
   // Transactional rate limiting
   consumeRateLimitAttempt(input: ConsumeRateLimitInput): Promise<RateLimitConsumeResult>;
   resetRateLimit(scope: string, key: string): Promise<void>;
+
+  // Rollover day records, job runs, penalties & allowance
+  getJobRun(step: RolloverJobStep, date: LocalDay): Promise<JobRunRecord | null>;
+  recordJobRunIfAbsent(input: RecordJobRunInput): Promise<RecordJobRunResult>;
+  getDayRecord(kidId: string, date: LocalDay): Promise<DayRecord | null>;
+  listDayRecordsForKid(kidId: string, options?: ListDayRecordsOptions): Promise<DayRecord[]>;
+  writeDayRecordIfAbsent(record: DayRecord): Promise<WriteDayRecordResult>;
+  updateDayRecord(record: DayRecord): Promise<DayRecord>;
+  chargeMissedPenaltyIdempotent(
+    input: ChargeMissedPenaltyInput
+  ): Promise<ChargeMissedPenaltyResult>;
+  payAllowanceIdempotent(input: PayAllowanceInput): Promise<PayAllowanceResult>;
+  advanceLastRolledOverDate(date: LocalDay): Promise<AdvanceLastRolledOverDateResult>;
+
+  // Progression (Perfect days, Streaks, Belts, Badges)
+  applyKidProgressionUpdate(input: ApplyKidProgressionInput): Promise<ApplyKidProgressionResult>;
+  awardKidBadges(input: AwardKidBadgesInput): Promise<AwardKidBadgesResult>;
 
   // JSON export
   exportAllFamilyData(): Promise<FamilyDataExport>;

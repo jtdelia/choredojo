@@ -118,6 +118,9 @@ ENV_SET_PARENT_EMAILS="${PARENT_EMAILS+1}"
 ENV_SET_GOOGLE_OAUTH_CLIENT_ID="${GOOGLE_OAUTH_CLIENT_ID+1}"
 ENV_SET_GOOGLE_OAUTH_CLIENT_SECRET="${GOOGLE_OAUTH_CLIENT_SECRET+1}"
 ENV_SET_TZ_DEFAULT="${TZ_DEFAULT+1}"
+ENV_SET_BACKUP_BUCKET="${BACKUP_BUCKET+1}"
+ENV_SET_BACKUP_RETENTION_DAYS="${BACKUP_RETENTION_DAYS+1}"
+ENV_SET_TICK_AUDIENCE="${TICK_AUDIENCE+1}"
 ENV_SET_BILLING_ACCOUNT_ID="${BILLING_ACCOUNT_ID+1}"
 ENV_SET_MONTHLY_BUDGET_USD="${MONTHLY_BUDGET_USD+1}"
 
@@ -131,6 +134,9 @@ PARENT_EMAILS="${PARENT_EMAILS:-}"
 GOOGLE_OAUTH_CLIENT_ID="${GOOGLE_OAUTH_CLIENT_ID:-}"
 GOOGLE_OAUTH_CLIENT_SECRET="${GOOGLE_OAUTH_CLIENT_SECRET:-}"
 TZ_DEFAULT="${TZ_DEFAULT:-}"
+BACKUP_BUCKET="${BACKUP_BUCKET:-}"
+BACKUP_RETENTION_DAYS="${BACKUP_RETENTION_DAYS:-}"
+TICK_AUDIENCE="${TICK_AUDIENCE:-}"
 BILLING_ACCOUNT_ID="${BILLING_ACCOUNT_ID:-}"
 MONTHLY_BUDGET_USD="${MONTHLY_BUDGET_USD:-}"
 
@@ -196,6 +202,9 @@ parse_env_file() {
       GOOGLE_OAUTH_CLIENT_ID) [ -n "$ENV_SET_GOOGLE_OAUTH_CLIENT_ID" ] || GOOGLE_OAUTH_CLIENT_ID="$val" ;;
       GOOGLE_OAUTH_CLIENT_SECRET) [ -n "$ENV_SET_GOOGLE_OAUTH_CLIENT_SECRET" ] || GOOGLE_OAUTH_CLIENT_SECRET="$val" ;;
       TZ_DEFAULT) [ -n "$ENV_SET_TZ_DEFAULT" ] || TZ_DEFAULT="$val" ;;
+      BACKUP_BUCKET) [ -n "$ENV_SET_BACKUP_BUCKET" ] || BACKUP_BUCKET="$val" ;;
+      BACKUP_RETENTION_DAYS) [ -n "$ENV_SET_BACKUP_RETENTION_DAYS" ] || BACKUP_RETENTION_DAYS="$val" ;;
+      TICK_AUDIENCE) [ -n "$ENV_SET_TICK_AUDIENCE" ] || TICK_AUDIENCE="$val" ;;
       BILLING_ACCOUNT_ID) [ -n "$ENV_SET_BILLING_ACCOUNT_ID" ] || BILLING_ACCOUNT_ID="$val" ;;
       MONTHLY_BUDGET_USD) [ -n "$ENV_SET_MONTHLY_BUDGET_USD" ] || MONTHLY_BUDGET_USD="$val" ;;
       *) ;;
@@ -214,8 +223,10 @@ validate_config() {
   local oauth_client_id_re='^[A-Za-z0-9][A-Za-z0-9._-]*\.apps\.googleusercontent\.com$'
   local oauth_secret_re='^[^[:space:][:cntrl:]]+$'
   local tz_re='^[A-Za-z0-9_/+-]+$'
+  local bucket_re='^[a-z0-9][a-z0-9._-]{1,61}[a-z0-9]$'
+  local positive_int_re='^[1-9][0-9]*$'
+  local tick_audience_re='^https://[^[:space:][:cntrl:]|]+$'
   local billing_re='^[0-9A-Fa-f]{6}-[0-9A-Fa-f]{6}-[0-9A-Fa-f]{6}$'
-  local budget_re='^[1-9][0-9]*$'
 
   if [ -z "$GCP_PROJECT_ID" ]; then
     die "GCP_PROJECT_ID is required. Set it in ${ENV_FILE}."
@@ -295,11 +306,31 @@ validate_config() {
     die "Invalid TZ_DEFAULT '${TZ_DEFAULT}': must be a non-empty IANA time zone name without whitespace."
   fi
 
+  if [ -n "$BACKUP_BUCKET" ]; then
+    if [[ "$BACKUP_BUCKET" == gs://* ]]; then
+      die "Invalid BACKUP_BUCKET '${BACKUP_BUCKET}': omit the 'gs://' prefix and provide only the bucket name."
+    fi
+    if [ "$BACKUP_BUCKET" = "your-gcp-project-id-choredojo-backups" ]; then
+      die "BACKUP_BUCKET is still set to the example placeholder. Set your own bucket name or omit it to use the default."
+    fi
+    if [[ ! "$BACKUP_BUCKET" =~ $bucket_re ]] || [[ "$BACKUP_BUCKET" == *..* ]]; then
+      die "Invalid BACKUP_BUCKET '${BACKUP_BUCKET}': must be 3 to 63 lowercase letters, digits, hyphens, underscores, or single dots, starting and ending with a letter or digit."
+    fi
+  fi
+
+  if [[ ! "$BACKUP_RETENTION_DAYS" =~ $positive_int_re ]]; then
+    die "Invalid BACKUP_RETENTION_DAYS '${BACKUP_RETENTION_DAYS}': must be a whole number of at least 1."
+  fi
+
+  if [ -n "$TICK_AUDIENCE" ] && [[ ! "$TICK_AUDIENCE" =~ $tick_audience_re ]]; then
+    die "Invalid TICK_AUDIENCE '${TICK_AUDIENCE}': must be an https:// URI without whitespace, control characters, or '|'."
+  fi
+
   if [ -n "$BILLING_ACCOUNT_ID" ] && [[ ! "$BILLING_ACCOUNT_ID" =~ $billing_re ]]; then
     die "Invalid BILLING_ACCOUNT_ID '${BILLING_ACCOUNT_ID}': must match XXXXXX-XXXXXX-XXXXXX."
   fi
 
-  if [[ ! "$MONTHLY_BUDGET_USD" =~ $budget_re ]]; then
+  if [[ ! "$MONTHLY_BUDGET_USD" =~ $positive_int_re ]]; then
     die "Invalid MONTHLY_BUDGET_USD '${MONTHLY_BUDGET_USD}': must be a whole number of at least 1."
   fi
 }
@@ -312,14 +343,21 @@ SERVICE_NAME="${SERVICE_NAME:-choredojo}"
 APP_VERSION="${APP_VERSION:-v0.0.1}"
 IMAGE_REPOSITORY="${IMAGE_REPOSITORY:-jtdelia/choredojo}"
 TZ_DEFAULT="${TZ_DEFAULT:-UTC}"
+BACKUP_RETENTION_DAYS="${BACKUP_RETENTION_DAYS:-30}"
 MONTHLY_BUDGET_USD="${MONTHLY_BUDGET_USD:-5}"
 
 validate_config
+
+BACKUP_BUCKET="${BACKUP_BUCKET:-${GCP_PROJECT_ID}-${SERVICE_NAME}-backups}"
 
 ARTIFACT_REPO="${SERVICE_NAME}-ghcr"
 FIREBASE_WEB_APP_NAME="${SERVICE_NAME}-web"
 RUNTIME_SA_ID="${SERVICE_NAME}-runtime"
 RUNTIME_SA_EMAIL="${RUNTIME_SA_ID}@${GCP_PROJECT_ID}.iam.gserviceaccount.com"
+SCHEDULER_SA_ID="${SERVICE_NAME}-scheduler"
+SCHEDULER_SA_EMAIL="${SCHEDULER_SA_ID}@${GCP_PROJECT_ID}.iam.gserviceaccount.com"
+TICK_JOB_NAME="${SERVICE_NAME}-tick"
+BACKUP_JOB_NAME="${SERVICE_NAME}-backup"
 BUDGET_DISPLAY_NAME="${SERVICE_NAME} monthly budget"
 
 if [ -n "$IMAGE" ]; then
@@ -406,22 +444,24 @@ if [ "$DRY_RUN" = "1" ]; then
 fi
 
 # 1. Enable required Google Cloud APIs.
-step "1/8 Enabling required Google Cloud APIs"
+step "1/10 Enabling required Google Cloud APIs"
 run_cmd gcloud services enable \
   serviceusage.googleapis.com \
   artifactregistry.googleapis.com \
   billingbudgets.googleapis.com \
   cloudresourcemanager.googleapis.com \
+  cloudscheduler.googleapis.com \
   firebase.googleapis.com \
   firebaserules.googleapis.com \
   firestore.googleapis.com \
   iam.googleapis.com \
   identitytoolkit.googleapis.com \
   run.googleapis.com \
+  storage.googleapis.com \
   "--project=${GCP_PROJECT_ID}"
 
 # 2. Ensure Firestore Native (default) database exists with delete protection.
-step "2/8 Ensuring Firestore Native (default) database exists with delete protection"
+step "2/10 Ensuring Firestore Native (default) database exists with delete protection"
 if [ "$DRY_RUN" = "1" ]; then
   run_cmd gcloud firestore databases create \
     "--database=(default)" \
@@ -455,7 +495,7 @@ else
 fi
 
 # 3. Ensure Firebase is enabled on the project, deploy firestore.rules, and fetch web SDK config.
-step "3/8 Ensuring Firebase project, firestore.rules, and Firebase web app ${FIREBASE_WEB_APP_NAME}"
+step "3/10 Ensuring Firebase project, firestore.rules, and Firebase web app ${FIREBASE_WEB_APP_NAME}"
 PUBLIC_FIREBASE_API_KEY=""
 PUBLIC_FIREBASE_AUTH_DOMAIN=""
 PUBLIC_FIREBASE_PROJECT_ID=""
@@ -575,7 +615,7 @@ else
 fi
 
 # 4. Ensure Artifact Registry Docker remote repo exists and configure active cleanup policy.
-step "4/8 Ensuring Artifact Registry remote repository ${ARTIFACT_REPO} and cleanup policy"
+step "4/10 Ensuring Artifact Registry remote repository ${ARTIFACT_REPO} and cleanup policy"
 POLICY_FILE="$(mktemp)"
 TEMP_FILES+=("$POLICY_FILE")
 cat <<'EOF' > "$POLICY_FILE"
@@ -638,8 +678,8 @@ else
     "--quiet"
 fi
 
-# 5. Ensure least-privilege runtime service account exists with roles/datastore.user.
-step "5/8 Ensuring runtime service account ${RUNTIME_SA_EMAIL}"
+# 5. Ensure least-privilege runtime and scheduler service accounts exist with required roles.
+step "5/10 Ensuring runtime and scheduler service accounts"
 sa_created="0"
 if [ "$DRY_RUN" = "1" ]; then
   run_cmd gcloud iam service-accounts create "$RUNTIME_SA_ID" \
@@ -666,8 +706,33 @@ run_cmd gcloud projects add-iam-policy-binding "$GCP_PROJECT_ID" \
   "--condition=None" \
   "--quiet"
 
+if [ "$DRY_RUN" = "1" ]; then
+  run_cmd gcloud iam service-accounts create "$SCHEDULER_SA_ID" \
+    "--project=${GCP_PROJECT_ID}" \
+    "--display-name=ChoreDojo Cloud Scheduler" \
+    "--description=Least-privilege identity for ChoreDojo Cloud Scheduler tick and nightly Firestore export jobs"
+else
+  if gcloud iam service-accounts describe "$SCHEDULER_SA_EMAIL" \
+    "--project=${GCP_PROJECT_ID}" >/dev/null 2>&1; then
+    printf 'Scheduler service account %s already exists.\n' "$SCHEDULER_SA_EMAIL"
+  else
+    run_cmd gcloud iam service-accounts create "$SCHEDULER_SA_ID" \
+      "--project=${GCP_PROJECT_ID}" \
+      "--display-name=ChoreDojo Cloud Scheduler" \
+      "--description=Least-privilege identity for ChoreDojo Cloud Scheduler tick and nightly Firestore export jobs" \
+      "--quiet"
+    sa_created="1"
+  fi
+fi
+
+run_cmd gcloud projects add-iam-policy-binding "$GCP_PROJECT_ID" \
+  "--member=serviceAccount:${SCHEDULER_SA_EMAIL}" \
+  "--role=roles/datastore.importExportAdmin" \
+  "--condition=None" \
+  "--quiet"
+
 if [ "$DRY_RUN" != "1" ] && [ "$sa_created" = "1" ]; then
-  printf 'Waiting 15s for IAM propagation on newly created service account...\n'
+  printf 'Waiting 15s for IAM propagation on newly created service account(s)...\n'
   sleep 15
 fi
 
@@ -676,9 +741,12 @@ fi
 # commas and PUBLIC_FIREBASE_APP_ID contains colons (e.g. 1:123:web:abc),
 # whereas validated values never contain '|'.
 # GOOGLE_OAUTH_CLIENT_SECRET is intentionally NEVER passed to Cloud Run.
-CLOUD_RUN_ENV_VARS="^|^NODE_ENV=production|GOOGLE_CLOUD_PROJECT=${GCP_PROJECT_ID}|PARENT_EMAILS=${PARENT_EMAILS}|TZ_DEFAULT=${TZ_DEFAULT}|PUBLIC_FIREBASE_API_KEY=${PUBLIC_FIREBASE_API_KEY}|PUBLIC_FIREBASE_AUTH_DOMAIN=${PUBLIC_FIREBASE_AUTH_DOMAIN}|PUBLIC_FIREBASE_PROJECT_ID=${PUBLIC_FIREBASE_PROJECT_ID}|PUBLIC_FIREBASE_APP_ID=${PUBLIC_FIREBASE_APP_ID}"
+CLOUD_RUN_ENV_VARS="^|^NODE_ENV=production|GOOGLE_CLOUD_PROJECT=${GCP_PROJECT_ID}|PARENT_EMAILS=${PARENT_EMAILS}|TZ_DEFAULT=${TZ_DEFAULT}|PUBLIC_FIREBASE_API_KEY=${PUBLIC_FIREBASE_API_KEY}|PUBLIC_FIREBASE_AUTH_DOMAIN=${PUBLIC_FIREBASE_AUTH_DOMAIN}|PUBLIC_FIREBASE_PROJECT_ID=${PUBLIC_FIREBASE_PROJECT_ID}|PUBLIC_FIREBASE_APP_ID=${PUBLIC_FIREBASE_APP_ID}|SCHEDULER_SERVICE_ACCOUNT_EMAIL=${SCHEDULER_SA_EMAIL}"
+if [ -n "$TICK_AUDIENCE" ]; then
+  CLOUD_RUN_ENV_VARS="${CLOUD_RUN_ENV_VARS}|TICK_AUDIENCE=${TICK_AUDIENCE}"
+fi
 
-step "6/8 Deploying Cloud Run service ${SERVICE_NAME}"
+step "6/10 Deploying Cloud Run service ${SERVICE_NAME}"
 run_cmd gcloud run deploy "$SERVICE_NAME" \
   "--project=${GCP_PROJECT_ID}" \
   "--region=${GCP_REGION}" \
@@ -711,10 +779,25 @@ else
   if [ -z "$service_url" ]; then
     die "Could not resolve Cloud Run service URL for '${SERVICE_NAME}'."
   fi
+  service_url="${service_url%/}"
+fi
+
+# Always pin TICK_AUDIENCE on Cloud Run so the OIDC verifier never falls back to request headers.
+if [ -z "$TICK_AUDIENCE" ]; then
+  if [ "$DRY_RUN" = "1" ]; then
+    pinned_tick_audience="https://<cloud-run-hostname>/internal/tick"
+  else
+    pinned_tick_audience="${service_url}/internal/tick"
+  fi
+  run_cmd gcloud run services update "$SERVICE_NAME" \
+    "--project=${GCP_PROJECT_ID}" \
+    "--region=${GCP_REGION}" \
+    "--update-env-vars=^|^TICK_AUDIENCE=${pinned_tick_audience}" \
+    "--quiet"
 fi
 
 # 7. Configure Identity Platform (Google sign-in provider and authorized domains).
-step "7/8 Configuring Identity Platform Google sign-in and authorized domains"
+step "7/10 Configuring Identity Platform Google sign-in and authorized domains"
 ITK_INIT_URL="https://identitytoolkit.googleapis.com/v2/projects/${GCP_PROJECT_ID}/identityPlatform:initializeAuth"
 ITK_CONFIG_URL="https://identitytoolkit.googleapis.com/admin/v2/projects/${GCP_PROJECT_ID}/config"
 ITK_GOOGLE_IDP_COLLECTION_URL="https://identitytoolkit.googleapis.com/admin/v2/projects/${GCP_PROJECT_ID}/defaultSupportedIdpConfigs"
@@ -861,8 +944,187 @@ else
   fi
 fi
 
-# 8. Ensure optional monthly USD budget alert exists when BILLING_ACCOUNT_ID is set.
-step "8/8 Monthly USD budget alert"
+# 8. Ensure Cloud Storage backup bucket with lifecycle deletion rule and scheduler export IAM.
+step "8/10 Ensuring Cloud Storage backup bucket gs://${BACKUP_BUCKET} (${BACKUP_RETENTION_DAYS}-day retention)"
+LIFECYCLE_FILE="$(mktemp)"
+TEMP_FILES+=("$LIFECYCLE_FILE")
+cat <<EOF > "$LIFECYCLE_FILE"
+{
+  "rule": [
+    {
+      "action": {
+        "type": "Delete"
+      },
+      "condition": {
+        "age": ${BACKUP_RETENTION_DAYS}
+      }
+    }
+  ]
+}
+EOF
+
+if [ "$DRY_RUN" = "1" ]; then
+  run_cmd gcloud storage buckets create "gs://${BACKUP_BUCKET}" \
+    "--project=${GCP_PROJECT_ID}" \
+    "--location=${GCP_REGION}" \
+    "--default-storage-class=STANDARD" \
+    "--uniform-bucket-level-access" \
+    "--public-access-prevention"
+  run_cmd gcloud storage buckets update "gs://${BACKUP_BUCKET}" \
+    "--project=${GCP_PROJECT_ID}" \
+    "--uniform-bucket-level-access" \
+    "--public-access-prevention" \
+    "--lifecycle-file=${LIFECYCLE_FILE}"
+else
+  if existing_bucket_location="$(gcloud storage buckets describe "gs://${BACKUP_BUCKET}" \
+    "--project=${GCP_PROJECT_ID}" \
+    "--format=value(location)" 2>/dev/null)"; then
+    printf 'Backup bucket gs://%s already exists in %s.\n' "$BACKUP_BUCKET" "$existing_bucket_location"
+    normalized_bucket_location="$(printf '%s' "$existing_bucket_location" | tr '[:upper:]' '[:lower:]')"
+    if [ -n "$normalized_bucket_location" ] && [ "$normalized_bucket_location" != "$GCP_REGION" ]; then
+      warn "Existing backup bucket gs://${BACKUP_BUCKET} is in '${existing_bucket_location}', not '${GCP_REGION}'. Bucket location cannot be changed after creation."
+    fi
+  else
+    run_cmd gcloud storage buckets create "gs://${BACKUP_BUCKET}" \
+      "--project=${GCP_PROJECT_ID}" \
+      "--location=${GCP_REGION}" \
+      "--default-storage-class=STANDARD" \
+      "--uniform-bucket-level-access" \
+      "--public-access-prevention" \
+      "--quiet"
+  fi
+  run_cmd gcloud storage buckets update "gs://${BACKUP_BUCKET}" \
+    "--project=${GCP_PROJECT_ID}" \
+    "--uniform-bucket-level-access" \
+    "--public-access-prevention" \
+    "--lifecycle-file=${LIFECYCLE_FILE}" \
+    "--quiet"
+fi
+
+# Grant the scheduler service account bucket-scoped object admin for Firestore exports.
+# Because the backup bucket lives in the same GCP project as Firestore, the Google-managed
+# Firestore service agent (roles/firestore.serviceAgent) already has same-project bucket access.
+run_cmd gcloud storage buckets add-iam-policy-binding "gs://${BACKUP_BUCKET}" \
+  "--member=serviceAccount:${SCHEDULER_SA_EMAIL}" \
+  "--role=roles/storage.objectAdmin" \
+  "--condition=None" \
+  "--project=${GCP_PROJECT_ID}" \
+  "--quiet"
+
+# 9. Ensure Cloud Scheduler jobs (2 of 3 free jobs: hourly tick and nightly Firestore export).
+step "9/10 Ensuring Cloud Scheduler jobs (${TICK_JOB_NAME} and ${BACKUP_JOB_NAME})"
+FIRESTORE_EXPORT_URI="https://firestore.googleapis.com/v1/projects/${GCP_PROJECT_ID}/databases/(default):exportDocuments"
+FIRESTORE_EXPORT_BODY="{\"outputUriPrefix\":\"gs://${BACKUP_BUCKET}/nightly\"}"
+
+if [ "$DRY_RUN" = "1" ]; then
+  tick_uri="https://<cloud-run-hostname>/internal/tick"
+else
+  tick_uri="${service_url}/internal/tick"
+fi
+tick_audience="${TICK_AUDIENCE:-${tick_uri}}"
+
+if [ "$DRY_RUN" = "1" ]; then
+  run_cmd gcloud scheduler jobs create http "$TICK_JOB_NAME" \
+    "--location=${GCP_REGION}" \
+    "--project=${GCP_PROJECT_ID}" \
+    "--schedule=0 * * * *" \
+    "--time-zone=${TZ_DEFAULT}" \
+    "--uri=${tick_uri}" \
+    "--http-method=POST" \
+    "--oidc-service-account-email=${SCHEDULER_SA_EMAIL}" \
+    "--oidc-token-audience=${tick_audience}" \
+    "--attempt-deadline=60s" \
+    "--max-retry-attempts=3" \
+    "--description=Hourly ChoreDojo day rollover tick"
+
+  run_cmd gcloud scheduler jobs create http "$BACKUP_JOB_NAME" \
+    "--location=${GCP_REGION}" \
+    "--project=${GCP_PROJECT_ID}" \
+    "--schedule=0 3 * * *" \
+    "--time-zone=${TZ_DEFAULT}" \
+    "--uri=${FIRESTORE_EXPORT_URI}" \
+    "--http-method=POST" \
+    "--headers=Content-Type=application/json" \
+    "--message-body=${FIRESTORE_EXPORT_BODY}" \
+    "--oauth-service-account-email=${SCHEDULER_SA_EMAIL}" \
+    "--oauth-token-scope=https://www.googleapis.com/auth/cloud-platform" \
+    "--attempt-deadline=60s" \
+    "--max-retry-attempts=3" \
+    "--description=Nightly Firestore export to Cloud Storage backup bucket"
+else
+  if gcloud scheduler jobs describe "$TICK_JOB_NAME" \
+    "--location=${GCP_REGION}" \
+    "--project=${GCP_PROJECT_ID}" >/dev/null 2>&1; then
+    printf 'Updating existing Cloud Scheduler job %s.\n' "$TICK_JOB_NAME"
+    run_cmd gcloud scheduler jobs update http "$TICK_JOB_NAME" \
+      "--location=${GCP_REGION}" \
+      "--project=${GCP_PROJECT_ID}" \
+      "--schedule=0 * * * *" \
+      "--time-zone=${TZ_DEFAULT}" \
+      "--uri=${tick_uri}" \
+      "--http-method=POST" \
+      "--oidc-service-account-email=${SCHEDULER_SA_EMAIL}" \
+      "--oidc-token-audience=${tick_audience}" \
+      "--attempt-deadline=60s" \
+      "--max-retry-attempts=3" \
+      "--description=Hourly ChoreDojo day rollover tick" \
+      "--quiet"
+  else
+    run_cmd gcloud scheduler jobs create http "$TICK_JOB_NAME" \
+      "--location=${GCP_REGION}" \
+      "--project=${GCP_PROJECT_ID}" \
+      "--schedule=0 * * * *" \
+      "--time-zone=${TZ_DEFAULT}" \
+      "--uri=${tick_uri}" \
+      "--http-method=POST" \
+      "--oidc-service-account-email=${SCHEDULER_SA_EMAIL}" \
+      "--oidc-token-audience=${tick_audience}" \
+      "--attempt-deadline=60s" \
+      "--max-retry-attempts=3" \
+      "--description=Hourly ChoreDojo day rollover tick" \
+      "--quiet"
+  fi
+
+  if gcloud scheduler jobs describe "$BACKUP_JOB_NAME" \
+    "--location=${GCP_REGION}" \
+    "--project=${GCP_PROJECT_ID}" >/dev/null 2>&1; then
+    printf 'Updating existing Cloud Scheduler job %s.\n' "$BACKUP_JOB_NAME"
+    run_cmd gcloud scheduler jobs update http "$BACKUP_JOB_NAME" \
+      "--location=${GCP_REGION}" \
+      "--project=${GCP_PROJECT_ID}" \
+      "--schedule=0 3 * * *" \
+      "--time-zone=${TZ_DEFAULT}" \
+      "--uri=${FIRESTORE_EXPORT_URI}" \
+      "--http-method=POST" \
+      "--update-headers=Content-Type=application/json" \
+      "--message-body=${FIRESTORE_EXPORT_BODY}" \
+      "--oauth-service-account-email=${SCHEDULER_SA_EMAIL}" \
+      "--oauth-token-scope=https://www.googleapis.com/auth/cloud-platform" \
+      "--attempt-deadline=60s" \
+      "--max-retry-attempts=3" \
+      "--description=Nightly Firestore export to Cloud Storage backup bucket" \
+      "--quiet"
+  else
+    run_cmd gcloud scheduler jobs create http "$BACKUP_JOB_NAME" \
+      "--location=${GCP_REGION}" \
+      "--project=${GCP_PROJECT_ID}" \
+      "--schedule=0 3 * * *" \
+      "--time-zone=${TZ_DEFAULT}" \
+      "--uri=${FIRESTORE_EXPORT_URI}" \
+      "--http-method=POST" \
+      "--headers=Content-Type=application/json" \
+      "--message-body=${FIRESTORE_EXPORT_BODY}" \
+      "--oauth-service-account-email=${SCHEDULER_SA_EMAIL}" \
+      "--oauth-token-scope=https://www.googleapis.com/auth/cloud-platform" \
+      "--attempt-deadline=60s" \
+      "--max-retry-attempts=3" \
+      "--description=Nightly Firestore export to Cloud Storage backup bucket" \
+      "--quiet"
+  fi
+fi
+
+# 10. Ensure optional monthly USD budget alert exists when BILLING_ACCOUNT_ID is set.
+step "10/10 Monthly USD budget alert"
 if [ -z "$BILLING_ACCOUNT_ID" ]; then
   printf 'Skipping monthly budget alert (BILLING_ACCOUNT_ID is not set).\n'
 elif [ "$DRY_RUN" = "1" ]; then
@@ -939,8 +1201,11 @@ step "Deployment complete"
 if [ "$DRY_RUN" = "1" ]; then
   printf 'Dry run succeeded. Run without --dry-run to deploy and check <service-url>/healthz.\n'
 else
-  printf 'App URL:    %s\n' "$service_url"
-  printf 'Health URL: %s/healthz\n' "$service_url"
+  printf 'App URL:       %s\n' "$service_url"
+  printf 'Health URL:    %s/healthz\n' "$service_url"
+  printf 'Backup bucket: gs://%s (%s-day retention)\n' "$BACKUP_BUCKET" "$BACKUP_RETENTION_DAYS"
+  printf 'Scheduler:     %s (hourly tick), %s (nightly 03:00 %s export)\n' \
+    "$TICK_JOB_NAME" "$BACKUP_JOB_NAME" "$TZ_DEFAULT"
   if [ -n "$GOOGLE_OAUTH_CLIENT_ID" ]; then
     printf 'OAuth redirect URIs (configure in Google Cloud Console):\n'
     printf '  - https://%s.firebaseapp.com/__/auth/handler\n' "$GCP_PROJECT_ID"

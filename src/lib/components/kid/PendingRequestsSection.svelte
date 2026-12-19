@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { ChoreIcon, formatUsdCents } from '$lib/components/ui';
+  import ChoreIcon from '$lib/components/ui/ChoreIcon.svelte';
+  import { formatUsdCents } from '$lib/components/ui/count-up';
   import { CURATED_ICONS } from '$lib/icons';
   import type { RequestKind } from '$lib/server/domain';
   import type { KidHomeRequestItemView } from '$lib/server/family-service';

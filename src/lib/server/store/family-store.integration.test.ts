@@ -860,5 +860,91 @@ describe('Firestore FamilyStore (emulator integration)', () => {
         expect(err instanceof Error ? err.message : '').not.toContain(secretTokenHash);
       }
     });
+
+    it('persists per-Kid allowance settings, clears payday cleanly when Off, bumps rev, and round-trips via exportAllFamilyData', async () => {
+      const db = getTestFirestore();
+      const store = createFamilyStore(db);
+
+      const setup = await store.createFamilySetup({
+        family: {
+          name: 'The Smiths',
+          timezone: 'America/Los_Angeles',
+          createdAt: '2026-06-15T12:00:00.000Z'
+        },
+        parent: {
+          name: 'Alex',
+          email: 'alex@example.com',
+          color: 'ember',
+          avatar: 'A',
+          pinHash: '$argon2id$v=19$m=19456,t=2,p=1$salt$parent'
+        },
+        kids: [
+          {
+            name: 'Riley',
+            color: 'ocean',
+            avatar: 'R',
+            pinHash: '$argon2id$v=19$m=19456,t=2,p=1$salt$riley'
+          }
+        ],
+        starterChores: [],
+        starterHabits: []
+      });
+
+      const kidId = setup.kids[0].id;
+      expect(setup.kids[0].allowance).toEqual({ cents: 0 });
+      expect('payday' in setup.kids[0].allowance).toBe(false);
+      expect(await store.getRevision()).toBe(1);
+
+      // Enable allowance: $5.00 every Friday (weekday 5)
+      const enabled = await store.updateMember(kidId, {
+        allowance: { cents: 500, payday: 5 }
+      });
+      expect(enabled.allowance).toEqual({ cents: 500, payday: 5 });
+      expect(await store.getRevision()).toBe(2);
+
+      const fetchedEnabled = await store.getMember(kidId);
+      expect(fetchedEnabled?.allowance).toEqual({ cents: 500, payday: 5 });
+
+      const exportedEnabled = JSON.parse(JSON.stringify(await store.exportAllFamilyData())) as {
+        members: Array<{ id: string; allowance: { cents: number; payday?: number } }>;
+      };
+      expect(exportedEnabled.members.find((m) => m.id === kidId)?.allowance).toEqual({
+        cents: 500,
+        payday: 5
+      });
+
+      // Turn allowance Off with explicit payday: undefined
+      const disabled = await store.updateMember(kidId, {
+        allowance: { cents: 0, payday: undefined }
+      });
+      expect(disabled.allowance).toEqual({ cents: 0 });
+      expect('payday' in disabled.allowance).toBe(false);
+      expect(await store.getRevision()).toBe(3);
+
+      // Raw Firestore document has no allowance.payday field
+      const rawSnap = await db.collection('members').doc(kidId).get();
+      expect(rawSnap.data()?.allowance).toEqual({ cents: 0 });
+      expect('payday' in ((rawSnap.data()?.allowance ?? {}) as Record<string, unknown>)).toBe(
+        false
+      );
+
+      const exportedDisabled = JSON.parse(JSON.stringify(await store.exportAllFamilyData())) as {
+        members: Array<{ id: string; allowance: { cents: number; payday?: number } }>;
+      };
+      const exportedKid = exportedDisabled.members.find((m) => m.id === kidId);
+      expect(exportedKid?.allowance).toEqual({ cents: 0 });
+      expect('payday' in (exportedKid?.allowance ?? {})).toBe(false);
+
+      // Defensive codec normalization: zero/negative cents with stray payday reads cleanly as Off
+      await db
+        .collection('members')
+        .doc(kidId)
+        .update({
+          allowance: { cents: 0, payday: 5 }
+        });
+      const normalizedOff = await store.getMember(kidId);
+      expect(normalizedOff?.allowance).toEqual({ cents: 0 });
+      expect('payday' in (normalizedOff?.allowance ?? {})).toBe(false);
+    });
   });
 });

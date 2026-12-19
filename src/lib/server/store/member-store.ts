@@ -350,6 +350,7 @@ export function createMemberStore(ctx: StoreContext): MemberStoreMethods {
 
         const existingSession = parseSessionRecord(input.sessionTokenHash, sessionSnap.data()!);
         if (isSessionExpired(existingSession.expiresAt, now)) {
+          bumpFamilyRevision(tx, famRef, family);
           tx.delete(sessionRef);
           return { ok: false, reason: 'session_missing', member: existing };
         }
@@ -396,9 +397,9 @@ export function createMemberStore(ctx: StoreContext): MemberStoreMethods {
             pinLockedUntil: updatedMember.pinLockedUntil,
             pinLockedPermanent: updatedMember.pinLockedPermanent
           });
-          bumpFamilyRevision(tx, famRef, family);
         }
 
+        bumpFamilyRevision(tx, famRef, family);
         tx.set(sessionRef, serializeSessionRecord(updatedSession));
         return { ok: true, member: updatedMember, session: updatedSession };
       });

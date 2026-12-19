@@ -59,7 +59,7 @@
     const isBoardParentUnlocked = data.session?.kind === 'board' && data.session.canAccessParent;
     const timeoutMs = getBoardIdleTimeoutMs(isBoardParentUnlocked);
 
-    return startBoardIdleTimer({
+    const stop = startBoardIdleTimer({
       timeoutMs,
       onActivity: async () => {
         const result = await touchBoardActivityRequest();
@@ -68,6 +68,7 @@
           (result.activeMemberId === null ||
             (isBoardParentUnlocked && result.parentUnlocked === false))
         ) {
+          stop();
           await goto(resolve('/board'), { invalidateAll: true });
         }
       },
@@ -80,6 +81,7 @@
         return false;
       }
     });
+    return stop;
   });
 </script>
 

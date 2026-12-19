@@ -497,6 +497,8 @@ describe('Firestore FamilyStore (emulator integration)', () => {
   describe('sessions and single-use device links', () => {
     it('creates, updates, lists, replaces, and deletes sessions by tokenHash or public id', async () => {
       const store = createFamilyStore(getTestFirestore());
+      const familyRef = getTestFirestore().doc(FAMILY_DOC_PATH);
+      await familyRef.set({ rev: 1 });
 
       const created = await store.createSession({
         id: 'dev-1',
@@ -512,8 +514,18 @@ describe('Firestore FamilyStore (emulator integration)', () => {
         label: 'Parent iPhone'
       });
 
-      expect(await store.getSession('hash-1')).toEqual(created);
-      expect(await store.getSessionById('dev-1')).toEqual(created);
+      expect((await familyRef.get()).data()?.rev).toBe(2);
+      await store.updateSession('hash-1', {
+        lastSeenAt: '2026-06-15T12:01:00.000Z',
+        expiresAt: '2026-09-13T12:01:00.000Z'
+      });
+      expect((await familyRef.get()).data()?.rev).toBe(2);
+      expect(await store.getSession('hash-1')).toEqual({
+        ...created,
+        lastSeenAt: '2026-06-15T12:01:00.000Z',
+        expiresAt: '2026-09-13T12:01:00.000Z'
+      });
+      expect(await store.getSessionById('dev-1')).toEqual(await store.getSession('hash-1'));
       expect(await store.listSessions()).toHaveLength(1);
 
       const updated = await store.updateSession('hash-1', {
@@ -521,6 +533,7 @@ describe('Firestore FamilyStore (emulator integration)', () => {
         lastSeenAt: '2026-06-15T12:30:00.000Z',
         expiresAt: '2026-09-13T12:30:00.000Z'
       });
+      expect((await familyRef.get()).data()?.rev).toBe(3);
       expect(updated?.activeMemberId).toBe('kid-1');
       expect(updated?.lastSeenAt).toBe('2026-06-15T12:30:00.000Z');
 
@@ -538,18 +551,22 @@ describe('Firestore FamilyStore (emulator integration)', () => {
         createdAt: '2026-06-15T12:35:00.000Z',
         label: 'Fridge Tablet'
       });
+      expect((await familyRef.get()).data()?.rev).toBe(4);
       expect(board.kind).toBe('board');
       expect(await store.getSession('hash-1')).toBeNull();
       expect(await store.getSession('hash-board')).toEqual(board);
 
       // Delete by public session ID
       expect(await store.deleteSessionById('dev-board')).toBe(true);
+      expect((await familyRef.get()).data()?.rev).toBe(5);
       expect(await store.deleteSessionById('dev-board')).toBe(false);
       expect(await store.listSessions()).toEqual([]);
     });
 
     it('redeems a device link code atomically once, revokes prior session, and rejects reused or expired codes', async () => {
       const store = createFamilyStore(getTestFirestore());
+      const familyRef = getTestFirestore().doc(FAMILY_DOC_PATH);
+      await familyRef.set({ rev: 1 });
 
       await store.createSession({
         id: 'old-parent',
@@ -572,6 +589,8 @@ describe('Firestore FamilyStore (emulator integration)', () => {
         createdBy: 'parent-1'
       });
 
+      expect((await familyRef.get()).data()?.rev).toBe(3);
+
       const redeemed = await store.redeemDeviceLink({
         codeHash: 'code-hash-valid',
         nowIso: '2026-06-15T12:05:00.000Z',
@@ -590,6 +609,7 @@ describe('Firestore FamilyStore (emulator integration)', () => {
         }
       });
 
+      expect((await familyRef.get()).data()?.rev).toBe(4);
       expect(redeemed.link.usedAt).toBe('2026-06-15T12:05:00.000Z');
       expect(redeemed.session.kind).toBe('kid');
       expect(await store.getSession('old-parent-hash')).toBeNull();

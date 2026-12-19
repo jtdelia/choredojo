@@ -1,4 +1,4 @@
-import type { Firestore } from 'firebase-admin/firestore';
+import { FieldValue, type Firestore, type Transaction } from 'firebase-admin/firestore';
 import {
   parseDeviceLinkRecord,
   parseSessionRecord,
@@ -44,11 +44,27 @@ function rateLimitRef(firestore: Firestore, scope: string, key: string) {
   return firestore.collection(COLLECTIONS.rateLimits).doc(docId);
 }
 
+async function incrementFamilyRevisionIfPresent(
+  ctx: StoreContext,
+  tx: Transaction,
+  firestore: Firestore
+): Promise<void> {
+  const famRef = ctx.familyRef(firestore);
+  const snap = await tx.get(famRef);
+  if (snap.exists) {
+    tx.update(famRef, { rev: FieldValue.increment(1) });
+  }
+}
+
 export function createAuthStore(ctx: StoreContext): AuthStoreMethods {
   return {
     async createSession(input: CreateSessionInput): Promise<SessionRecord> {
-      const ref = ctx.resolveDb().collection(COLLECTIONS.sessions).doc(input.tokenHash);
-      await ref.set(serializeSessionRecord(input));
+      const firestore = ctx.resolveDb();
+      const ref = firestore.collection(COLLECTIONS.sessions).doc(input.tokenHash);
+      await firestore.runTransaction(async (tx) => {
+        await incrementFamilyRevisionIfPresent(ctx, tx, firestore);
+        tx.set(ref, serializeSessionRecord(input));
+      });
       return { ...input };
     },
 
@@ -105,19 +121,33 @@ export function createAuthStore(ctx: StoreContext): AuthStoreMethods {
           updated.label = patch.label;
         }
 
+        if (
+          updated.memberId !== existing.memberId ||
+          updated.lockedKidId !== existing.lockedKidId ||
+          updated.activeMemberId !== existing.activeMemberId ||
+          updated.label !== existing.label ||
+          (updated.parentUnlockedAt === null) !== (existing.parentUnlockedAt === null)
+        ) {
+          await incrementFamilyRevisionIfPresent(ctx, tx, firestore);
+        }
+
         tx.set(ref, serializeSessionRecord(updated));
         return updated;
       });
     },
 
     async deleteSession(tokenHash: string): Promise<boolean> {
-      const ref = ctx.resolveDb().collection(COLLECTIONS.sessions).doc(tokenHash);
-      const snap = await ref.get();
-      if (!snap.exists) {
-        return false;
-      }
-      await ref.delete();
-      return true;
+      const firestore = ctx.resolveDb();
+      const ref = firestore.collection(COLLECTIONS.sessions).doc(tokenHash);
+      return firestore.runTransaction(async (tx) => {
+        const snap = await tx.get(ref);
+        if (!snap.exists) {
+          return false;
+        }
+        await incrementFamilyRevisionIfPresent(ctx, tx, firestore);
+        tx.delete(ref);
+        return true;
+      });
     },
 
     async deleteSessionById(sessionId: string): Promise<boolean> {
@@ -130,8 +160,15 @@ export function createAuthStore(ctx: StoreContext): AuthStoreMethods {
       if (snap.empty) {
         return false;
       }
-      await snap.docs[0].ref.delete();
-      return true;
+      const ref = snap.docs[0].ref;
+      return firestore.runTransaction(async (tx) => {
+        if (!(await tx.get(ref)).exists) {
+          return false;
+        }
+        await incrementFamilyRevisionIfPresent(ctx, tx, firestore);
+        tx.delete(ref);
+        return true;
+      });
     },
 
     async replaceSession(
@@ -143,6 +180,7 @@ export function createAuthStore(ctx: StoreContext): AuthStoreMethods {
       const newRef = firestore.collection(COLLECTIONS.sessions).doc(newSession.tokenHash);
 
       return firestore.runTransaction(async (tx) => {
+        await incrementFamilyRevisionIfPresent(ctx, tx, firestore);
         tx.delete(oldRef);
         tx.set(newRef, serializeSessionRecord(newSession));
         return { ...newSession };
@@ -159,11 +197,14 @@ export function createAuthStore(ctx: StoreContext): AuthStoreMethods {
         createdBy: input.createdBy
       };
       try {
-        await ctx
-          .resolveDb()
-          .collection(COLLECTIONS.deviceLinks)
-          .doc(input.codeHash)
-          .create(serializeDeviceLinkRecord(record));
+        const firestore = ctx.resolveDb();
+        await firestore.runTransaction(async (tx) => {
+          await incrementFamilyRevisionIfPresent(ctx, tx, firestore);
+          tx.create(
+            firestore.collection(COLLECTIONS.deviceLinks).doc(input.codeHash),
+            serializeDeviceLinkRecord(record)
+          );
+        });
       } catch (error) {
         if (isAlreadyExistsError(error)) {
           throw new StoreError('device_link_already_exists', 'Device link code already exists.');
@@ -217,6 +258,7 @@ export function createAuthStore(ctx: StoreContext): AuthStoreMethods {
           usedAt: input.nowIso
         };
 
+        await incrementFamilyRevisionIfPresent(ctx, tx, firestore);
         tx.update(linkRef, { usedAt: input.nowIso });
         if (revokeSessionRef) {
           tx.delete(revokeSessionRef);

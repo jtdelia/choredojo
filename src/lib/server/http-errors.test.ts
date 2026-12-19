@@ -47,4 +47,30 @@ describe('http-errors mapping', () => {
     expect(safeErrorCode(customNameErr)).toBe('internal_error');
     expect(safeErrorCode('raw secret string')).toBe('internal_error');
   });
+
+  it('allows every Phase 2 StoreErrorCode in safeErrorCode', () => {
+    const phase2Codes = [
+      'member_archived',
+      'chore_not_found',
+      'chore_not_due',
+      'chore_not_assigned',
+      'completion_not_found',
+      'completion_already_exists',
+      'completion_already_claimed',
+      'completion_not_owner',
+      'completion_not_pending',
+      'completion_stale',
+      'request_not_found',
+      'request_not_owner',
+      'request_not_pending',
+      'request_wrong_kind',
+      'ledger_entry_already_exists',
+      'session_not_found',
+      'invalid_document'
+    ] as const;
+
+    for (const code of phase2Codes) {
+      expect(safeErrorCode({ code })).toBe(code);
+    }
+  });
 });

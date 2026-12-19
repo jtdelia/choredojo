@@ -1,4 +1,11 @@
-import { expect, type BrowserContextOptions, type Locator, type Page } from '@playwright/test';
+import {
+  expect,
+  type Browser,
+  type BrowserContext,
+  type BrowserContextOptions,
+  type Locator,
+  type Page
+} from '@playwright/test';
 import { clearEmulators } from '../src/lib/server/testing/emulators';
 
 export const E2E_PARENT_EMAIL = 'parent@example.com';
@@ -314,4 +321,151 @@ export async function assertNoFirebaseClientCredentialsPersisted(page: Page): Pr
   expect(persisted.sessionAuthKeys).toEqual([]);
   expect(persisted.authDbEntries).toEqual([]);
   expect(persisted.credentialMatches).toEqual([]);
+}
+
+export interface LinkedKidDevice {
+  context: BrowserContext;
+  page: Page;
+}
+
+export async function linkKidDevice(
+  browser: Browser,
+  parentPage: Page,
+  options: {
+    lockedKidName?: string;
+    unlockKid?: { name: string; pin: string };
+  } = {}
+): Promise<LinkedKidDevice> {
+  const code = await createKidLinkCode(parentPage, {
+    lockedKidName: options.lockedKidName
+  });
+
+  const context = await browser.newContext(MOBILE_CONTEXT_OPTIONS);
+  const page = await context.newPage();
+
+  try {
+    await page.goto('/join');
+    await page.getByLabel('6-digit link code').fill(code);
+    await page.getByRole('button', { name: 'Link device' }).click();
+    await page.waitForURL('**/home');
+
+    if (options.lockedKidName) {
+      await expect(
+        page.getByRole('heading', { level: 1, name: `Hi, ${options.lockedKidName}!` })
+      ).toBeVisible();
+    } else if (options.unlockKid) {
+      await expect(
+        page.getByRole('heading', { level: 1, name: 'Who is using ChoreDojo?' })
+      ).toBeVisible();
+      await page.getByRole('button', { name: new RegExp(options.unlockKid.name, 'i') }).click();
+      await submitPinInDialog(page, options.unlockKid.pin);
+      await expect(
+        page.getByRole('heading', { level: 1, name: `Hi, ${options.unlockKid.name}!` })
+      ).toBeVisible();
+    }
+
+    return { context, page };
+  } catch (error) {
+    await context.close();
+    throw error;
+  }
+}
+
+export async function swipeRowHorizontal(
+  page: Page,
+  cardLocator: Locator,
+  direction: 'right' | 'left',
+  options: { distancePx?: number; startOffsetY?: number; steps?: number } = {}
+): Promise<void> {
+  const surface = cardLocator.locator('[data-swipe-surface]').first();
+  await expect(surface).toBeVisible();
+  await surface.scrollIntoViewIfNeeded();
+
+  const box = await surface.boundingBox();
+  expect(box, 'Expected visible bounding box for swipe surface').not.toBeNull();
+
+  const distance = options.distancePx ?? 168;
+  const steps = options.steps ?? 12;
+  const startY = box!.y + Math.min(options.startOffsetY ?? 28, box!.height / 2);
+
+  let startX: number;
+  let endX: number;
+  switch (direction) {
+    case 'right':
+      startX = box!.x + 28;
+      endX = Math.min(box!.x + box!.width - 12, startX + distance);
+      break;
+    case 'left':
+      startX = box!.x + box!.width - 28;
+      endX = Math.max(box!.x + 12, startX - distance);
+      break;
+    default: {
+      const exhaustiveCheck: never = direction;
+      throw new Error(`Unexpected swipe direction: ${String(exhaustiveCheck)}`);
+    }
+  }
+
+  await page.mouse.move(startX, startY);
+  await page.mouse.down();
+  await page.mouse.move(endX, startY, { steps });
+  await page.mouse.up();
+}
+
+export interface CreateChoreViaSheetOptions {
+  name: string;
+  kidNames: readonly string[];
+  rewardPreset?: '$0.25' | '$0.50' | '$0.75' | '$1.00';
+  rewardCustom?: string;
+  mode?: 'each' | 'race';
+}
+
+export async function createChoreViaSheet(
+  parentPage: Page,
+  options: CreateChoreViaSheetOptions
+): Promise<void> {
+  if (!parentPage.url().includes('/manage/chores')) {
+    await parentPage.goto('/manage/chores');
+  }
+  await expect(parentPage.getByRole('heading', { level: 1, name: 'Chores' })).toBeVisible();
+
+  await parentPage.getByRole('button', { name: '+ Add chore' }).click();
+  const dialog = parentPage.getByRole('dialog', { name: 'Add chore' });
+  await expect(dialog).toBeVisible();
+
+  for (const kidName of options.kidNames) {
+    const checkbox = dialog.getByRole('checkbox', { name: new RegExp(kidName, 'i') });
+    if (!(await checkbox.isChecked())) {
+      await checkbox.check();
+    }
+  }
+
+  if (options.mode === 'race') {
+    await dialog.getByRole('radio', { name: /First to finish/i }).check();
+  } else if (options.mode === 'each' && options.kidNames.length >= 2) {
+    await dialog.getByRole('radio', { name: /Each does their own/i }).check();
+  }
+
+  await dialog.getByLabel(/^Name/i).fill(options.name);
+
+  if (options.rewardPreset) {
+    await dialog
+      .getByRole('group', { name: 'Reward presets' })
+      .getByRole('button', { name: options.rewardPreset, exact: true })
+      .click();
+  } else if (options.rewardCustom) {
+    await dialog.getByLabel('Reward', { exact: true }).fill(options.rewardCustom);
+  }
+
+  await dialog.getByRole('button', { name: 'Add chore' }).click();
+  await expect(dialog).toBeHidden();
+}
+
+export async function waitForUndoApprovalCommit(page: Page): Promise<void> {
+  const responsePromise = page.waitForResponse(
+    (res) => res.url().includes('/api/approvals') && res.request().method() === 'POST',
+    { timeout: 12_000 }
+  );
+  const response = await responsePromise;
+  expect(response.status()).toBe(200);
+  await expect(page.getByRole('status').filter({ hasText: /Undo/i })).toHaveCount(0);
 }

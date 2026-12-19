@@ -1,3 +1,6 @@
+import { BOARD_PARENT_IDLE_TIMEOUT_MS } from '$lib/board-idle-timeout';
+export { BOARD_PARENT_IDLE_TIMEOUT_MS } from '$lib/board-idle-timeout';
+
 export type SessionKind = 'parent' | 'board' | 'kid';
 export type MemberRole = 'parent' | 'kid';
 
@@ -5,7 +8,6 @@ export const SESSION_TTL_DAYS = 90;
 export const SESSION_TTL_SECONDS = SESSION_TTL_DAYS * 24 * 60 * 60;
 export const SESSION_TTL_MS = SESSION_TTL_SECONDS * 1000;
 
-export const BOARD_PARENT_IDLE_TIMEOUT_MS = 5 * 60 * 1000;
 export const BOARD_VIEW_IDLE_TIMEOUT_MS = 2 * 60 * 1000;
 
 export const DEVICE_LINK_TTL_MS = 10 * 60 * 1000;
